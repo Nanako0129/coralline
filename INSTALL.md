@@ -28,7 +28,9 @@ Check the actual shell and tools before choosing a path:
   extension reads the same `~/.claude/coralline.conf`, so the interview and
   config below still apply; with no config it uses the default look. It needs
   `bash` on PATH to read the config, and asks the active provider's quota
-  endpoint unless the config sets `VL_PI_QUOTA=0`. See
+  endpoint unless the config sets `VL_PI_QUOTA=0`. With the pi-subagents
+  package it also draws a row per running subagent (`VL_PI_SUB_ROWS=0` hides
+  them) and adds the children's spend to `cost`. See
   [pi (coding agent)](README.md#pi-coding-agent).
 
 For the native path, explain that `install.ps1` writes only `statusline.ps1` and

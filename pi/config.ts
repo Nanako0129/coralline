@@ -72,6 +72,15 @@ export const DEFAULTS: Conf = {
   VL_BG_TOKS: "",
   VL_BG_TTFT: "",
   VL_BG_SUBAGENTS: "",
+  // Subagent rows (statusline.sh's panel rows). VL_BG_SUB_NAME and VL_FG_SUB_* are left
+  // unset on purpose: resolveConf fills them only while the palette is the stock one.
+  VL_SUB_SEGMENTS: "name model ctx elapsed",
+  VL_BG_SUB_MODEL: "",
+  VL_BG_SUB_CTX: "",
+  VL_BG_SUB_ELAPSED: "",
+  VL_BG_SUB_EFFORT: "",
+  // pi only: 1 = one row per running subagent under the bar (pi-subagents' fleet status).
+  VL_PI_SUB_ROWS: "1",
   VL_CACHE_GLYPH: "⛁",
   VL_TOKS_GLYPH: "\u{F0E4}",
   VL_TTFT_GLYPH: "\u{F251}",
@@ -102,6 +111,29 @@ const BOUNDED: Record<string, [number, number, number, number]> = {
   VL_WRAP_MARGIN: [5, 0, 32767, 4],
 };
 
+// statusline.sh's subagent name pill colors, resolved after the config ran: a theme's
+// _VL_SUB_* candidates (or claude-coral's stock ones) are adopted only while the palette
+// they were solved against is intact, nothing set VL_BG_SUB_NAME or VL_LEAN_FG, and a
+// lean or classic bar is the one they were tuned for. A key that is present, even empty,
+// is set, as bash's ${VAR-default} sees it.
+const STOCK = [DEFAULTS.VL_BG_DIR, DEFAULTS.VL_FG_TEXT, DEFAULTS.VL_FG_OK, DEFAULTS.VL_FG_HOT, DEFAULTS.VL_FG_DIM].join("|");
+const STOCK_BAR = `${DEFAULTS.VL_BG_BAR}|${DEFAULTS.VL_LEAN_BG}`;
+function subPalette(c: Conf): void {
+  const set = (k: string) => Object.hasOwn(c, k);
+  const or = (k: string, fb: string) => (set(k) ? c[k] : fb);
+  let ok = !set("VL_BG_SUB_NAME") && !c.VL_LEAN_FG;
+  const bar = `${c.VL_BG_BAR}|${c.VL_LEAN_BG}`;
+  if (c.VL_STYLE === "lean" && (!c.VL_LEAN_BG || bar !== or("_VL_SUB_BAR", STOCK_BAR))) ok = false;
+  if (c.VL_STYLE === "classic" && bar !== or("_VL_SUB_BAR", STOCK_BAR)) ok = false;
+  const fp = [c.VL_BG_DIR, c.VL_FG_TEXT, c.VL_FG_OK, c.VL_FG_HOT, c.VL_FG_DIM].join("|");
+  if (!ok || fp !== or("_VL_SUB_FP", STOCK)) return;
+  c.VL_BG_SUB_NAME = or("_VL_SUB_BG_NAME", "68,68,68");
+  c.VL_FG_SUB_TEXT = or("VL_FG_SUB_TEXT", or("_VL_SUB_FG_TEXT", "255,255,255"));
+  c.VL_FG_SUB_OK = or("VL_FG_SUB_OK", or("_VL_SUB_FG_OK", ""));
+  c.VL_FG_SUB_HOT = or("VL_FG_SUB_HOT", or("_VL_SUB_FG_HOT", "231,157,157"));
+  c.VL_FG_SUB_DIM = or("VL_FG_SUB_DIM", or("_VL_SUB_FG_DIM", "177,177,177"));
+}
+
 // Defaults + the sourced values, then the same normalization statusline.sh runs
 // after sourcing: bounded integers, VL_ASCII, classic → lean on a bar, lean.
 export function resolveConf(sourced: Conf): Conf {
@@ -112,6 +144,7 @@ export function resolveConf(sourced: Conf): Conf {
     c[k] = String(ok ? +raw : fb);
   }
   if (+c.VL_HOT_PCT < +c.VL_WARN_PCT) { c.VL_WARN_PCT = "50"; c.VL_HOT_PCT = "75"; }
+  subPalette(c);
   if (c.VL_ASCII === "1") {
     c.VL_CAP_L = c.VL_CAP_R = c.VL_SEP = "";
     c.VL_BAR_FILL = "#"; c.VL_BAR_EMPTY = "-";
@@ -145,19 +178,20 @@ export function resolveConf(sourced: Conf): Conf {
 // user's own code, so one written to rewrite the dump itself is out of scope, as it is
 // for statusline.sh.
 const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
-const DUMP = `unset $(compgen -v VL_) 2>/dev/null
+const DUMP = `unset $(compgen -v VL_) $(compgen -v _VL_SUB_) 2>/dev/null
 ${Object.entries(DEFAULTS).map(([k, v]) => `${k}=${q(v)}`).join("\n")}
 CORALLINE_HOST=pi; export CORALLINE_HOST
 f="\${CORALLINE_PI_CONF:-}"
 [ -z "$f" ] || . "$f" </dev/null >/dev/null 2>&1
-for v in $(compgen -v VL_); do printf '%s=%s\\0' "$v" "\${!v}"; done`;
+for v in $(compgen -v VL_) $(compgen -v _VL_SUB_); do printf '%s=%s\\0' "$v" "\${!v}"; done`;
 const END = "VL__PI_END";
 
 export function parseDump(out: string): Conf {
   const c: Conf = {};
   for (const rec of out.split("\0")) {
     const i = rec.indexOf("=");
-    if (i > 0 && rec.startsWith("VL_")) c[rec.slice(0, i)] = rec.slice(i + 1);   // only VL_* (a config can print anything)
+    // only VL_* and a theme's _VL_SUB_* candidates (a config can print anything)
+    if (i > 0 && (rec.startsWith("VL_") || rec.startsWith("_VL_SUB_"))) c[rec.slice(0, i)] = rec.slice(i + 1);
   }
   return c;
 }
