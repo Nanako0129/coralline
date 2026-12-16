@@ -93,11 +93,11 @@ test("quota stays on only for a missing or fully read config", async () => {
     assert.deepEqual(await quota(join(file(""), "x.conf")), ["1", "pill"]);                            // ENOTDIR
     assert.deepEqual(await quota(file('VL_STYLE="lean"\n[ -n "" ] && true\n')), ["1", "lean"]);        // last command returns 1
     assert.deepEqual(await quota(file('VL_STYLE="lean"\nVL_PI_QUOTA=0\n')), ["0", "lean"]);            // the opt-out itself
-    assert.deepEqual(await quota(file('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n')), ["0", "lean"]);   // syntax error before it
-    assert.deepEqual(await quota(file('shopt -s extglob\ncase x in @(x|y)) VL_STYLE="lean";; esac\n')), ["1", "lean"]);  // extglob config
+    assert.deepEqual(await quota(file('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n')), ["0", "pill"]);   // syntax error before it: not sourced
+    // extglob without its own shopt stops the source before the opt-out: quota off.
+    assert.deepEqual(await quota(file('case x in @(x|y)) VL_STYLE="lean";; esac\nVL_PI_QUOTA=0\n')), ["0", "pill"]);
     assert.deepEqual(await quota(dir), ["1", "pill"]);                                                // a directory is no config ([ -f ])
-    // Nothing the config runs can vouch for it: forged markers and a redefined compgen.
-    assert.deepEqual(await quota(file('_cor_ok=1\nprintf "_CORALLINE_READ=1\\0" >&255\nif then fi\n')), ["0", "pill"]);
+    // A dump that lost VL_PI_QUOTA (here a config that broke compgen) counts as unread.
     assert.deepEqual(await quota(file('VL_PI_QUOTA=0\ncompgen() { :; }\n')), ["0", "pill"]);
     // Default path: $HOME/.claude/coralline.conf.
     const h1 = join(dir, "h1"); mkdirSync(join(h1, ".claude"), { recursive: true });

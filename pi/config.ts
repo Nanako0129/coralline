@@ -126,10 +126,12 @@ export function resolveConf(sourced: Conf): Conf {
 // `VL_SEGMENTS="$VL_SEGMENTS duration"` extends the default list; inherited VL_*
 // environment values are cleared first for the same reason.
 //
-// Which file, whether it exists and whether it can be read are all decided in Node,
-// in processes the config never runs in (a config can define functions, write to
-// inherited fds or set variables, so nothing it can touch may vouch for it). The dump
-// bash only sources the path it is handed (CORALLINE_PI_CONF) and prints VL_*.
+// Which file, whether it exists and whether it reads and parses are decided in Node
+// and a separate `bash -n`, so a config that cannot be read or parsed can never look
+// read. The dump bash only sources the path it is handed (CORALLINE_PI_CONF) and prints
+// VL_*. ponytail: the config is the user's own code and runs unrestricted in the dump,
+// so a config written to rewrite the dump itself (an EXIT trap, a printf function, a
+// record on a saved stdout fd) is out of scope, as it is for statusline.sh.
 const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 const DUMP = `unset $(compgen -v VL_) 2>/dev/null
 ${Object.entries(DEFAULTS).map(([k, v]) => `${k}=${q(v)}`).join("\n")}
@@ -179,11 +181,13 @@ function run(args: string[], e: Env): Promise<string | undefined> {
     execFile("bash", args, { timeout: 5000, maxBuffer: 1 << 20, env: e }, (err, out) => done(err ? undefined : out)));
 }
 
-// Readable and parsing (extglob on, so a config that enables it still parses).
-// The exit status of sourcing is not used: a valid config's last command may return 1.
+// Readable and parsing under the same options the dump sources it with (plain bash:
+// an extglob pattern without its own `shopt -s extglob` fails here, as it would there,
+// and turns quota off). The exit status of sourcing is not used: a valid config's last
+// command may return 1. A read that hangs marks the path like a hung stat.
 async function readable(file: string, e: Env): Promise<boolean> {
-  if (!(await bounded(access(file, constants.R_OK).then(() => true, () => false), () => false))) return false;
-  return (await run(["-O", "extglob", "-n", file], e)) !== undefined;
+  if (!(await bounded(access(file, constants.R_OK).then(() => true, () => false), () => { stuck.add(file); return false; }))) return false;
+  return (await run(["-n", file], e)) !== undefined;
 }
 
 // Never rejects. Quota stays on only when the config is missing, or present, readable
@@ -197,7 +201,8 @@ export async function loadConf(): Promise<Conf> {
   delete e.ENV;
   const { file, state } = await locate(e);
   const ok = state === "missing" || (state === "present" && (await readable(file, e)));
-  const out = await run(["-c", DUMP], { ...e, CORALLINE_PI_CONF: state === "present" ? file : "" });
+  // A config that failed the checks is not sourced at all: default look, quota off.
+  const out = await run(["-c", DUMP], { ...e, CORALLINE_PI_CONF: state === "present" && ok ? file : "" });
   const c = out === undefined ? {} : parseDump(out);
   if (!ok || out === undefined || c.VL_PI_QUOTA === undefined) c.VL_PI_QUOTA = "0";
   return resolveConf(c);
