@@ -465,6 +465,9 @@ test("google-ai-ultra: proto3 zero, empty answer and bad numbers", async () => {
     [{}, {}],                                                                                          // no data, not "used up"
     [{ resetTime: "1970-01-01T00:00:00Z" }, {}],                                                      // implausible reset: no inferred zero
     [{ resetTime: isoAt(NOW + 90 * 86400) }, {}],                                                     // too far out, same
+    [{ resetTime: "2026-12-31T25:00:00Z" }, {}],                                                      // impossible hour
+    [{ remainingPercentage: 25, resetTime: "1970-01-01T00:00:00Z" }, {}],                             // explicit value, bad reset
+    [{ remainingPercentage: 25, resetTime: "2026-12-31T00:00:00+08:00" }, { seven: { pct: 75, resetsAt: Date.UTC(2026, 11, 30, 16) / 1000, label: "mo" } }],
     [{ remainingPercentage: 150, resetTime: isoAt(NOW + 86400) }, {}],
     [{ remainingPercentage: "40", resetTime: isoAt(NOW + 86400) }, {}],                               // no string coercion
     [{ remainingPercentage: 100 }, { seven: { pct: 0, label: "mo" } }],
@@ -500,4 +503,13 @@ test("google-ai-ultra: header token only as the single plain Bearer, never besid
   h.q.refresh(fakeCtx("kimi-coding", { auth: { ok: true, headers: { Authorization: `Bearer ${TOKEN}` } } }).ctx, true);
   await flush();
   assert.equal(h.calls.length, 0);
+});
+
+test("an impossible calendar date is rejected, not rolled over (2027-02-30 is not March 2)", async () => {
+  const h = harness(() => json({ remainingPercentage: 25, resetTime: "2027-02-30T00:00:00Z" }));
+  h.advance(60 * 86400 * 1000);   // 2027-02-15: a rolled-over March 2 would be a plausible, future reset
+  h.q.refresh(ultra({ Authorization: `Bearer ${TOKEN}` }), true);
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.q.get("google-ai-ultra"), {});
 });

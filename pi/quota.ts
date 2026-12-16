@@ -41,8 +41,16 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const count = (v: unknown): number | undefined =>
   typeof v === "string" ? (/^\d{1,15}$/.test(v) ? Number(v) : undefined)
   : Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : undefined;
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
-const iso = (v: unknown): number | undefined => (typeof v === "string" && ISO.test(v) ? num(Date.parse(v) / 1000) : undefined);
+const ISO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+// Date.parse rolls an impossible date over (2026-02-30 becomes March 2): check the
+// calendar first, so a malformed timestamp is rejected rather than moved.
+const iso = (v: unknown): number | undefined => {
+  const m = typeof v === "string" ? ISO.exec(v) : null;
+  if (!m) return;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate() || h > 23 || mi > 59 || s > 59) return;
+  return num(Date.parse(v as string) / 1000);
+};
 const ratio = (used: number, cap: number) => Math.min(100, Math.max(0, (used / cap) * 100));
 
 function win(pct: number | undefined, reset: number | undefined, now: number): Window | undefined {
@@ -173,6 +181,8 @@ const ADAPTERS = new Map<string, Adapter>([
       // proto3 drops a zero: a reset with no percentage means 0% left; {} means no data.
       // Only a reset win() would keep (2020 .. now + 40 d) can stand in for that zero.
       const validReset = reset !== undefined && reset >= MIN_RESET && reset <= now + MAX_RESET_AHEAD;
+      // A resetTime that is present but not plausible discredits the whole answer: no window.
+      if (o?.resetTime !== undefined && !validReset) return {};
       const rem = num(o?.remainingPercentage) ?? (validReset && o?.remainingPercentage === undefined ? 0 : undefined);
       // ponytail: modelUsages is each model's share of what was used, not its own quota: not shown.
       const w = rem === undefined || !(rem >= 0 && rem <= 100) ? undefined : win(100 - rem, reset, now);
