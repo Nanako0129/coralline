@@ -7,7 +7,8 @@
 // runs so a config can branch on it.
 
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 
 export type Conf = Record<string, string>;
@@ -125,64 +126,79 @@ export function resolveConf(sourced: Conf): Conf {
 // `VL_SEGMENTS="$VL_SEGMENTS duration"` extends the default list; inherited VL_*
 // environment values are cleared first for the same reason.
 //
-// Which file, and whether it exists, is decided once, in Node (loadConf); bash only
-// sources the path it is handed (CORALLINE_PI_CONF) and proves it read it with the
-// _CORALLINE_READ record: readable and parsing with `bash -n`. The source's own exit
-// status is not used, because a valid config's last command may return 1.
+// Which file, whether it exists and whether it can be read are all decided in Node,
+// in processes the config never runs in (a config can define functions, write to
+// inherited fds or set variables, so nothing it can touch may vouch for it). The dump
+// bash only sources the path it is handed (CORALLINE_PI_CONF) and prints VL_*.
 const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 const DUMP = `unset $(compgen -v VL_) 2>/dev/null
 ${Object.entries(DEFAULTS).map(([k, v]) => `${k}=${q(v)}`).join("\n")}
 CORALLINE_HOST=pi; export CORALLINE_HOST
 f="\${CORALLINE_PI_CONF:-}"
-if [ -n "$f" ]; then
-  { [ -r "$f" ] && "$BASH" -n "$f"; } >/dev/null 2>&1 && _cor_ok=1
-  . "$f" </dev/null >/dev/null 2>&1
-  [ -z "\${_cor_ok:-}" ] || printf '_CORALLINE_READ=1\\0'
-fi
+[ -z "$f" ] || . "$f" </dev/null >/dev/null 2>&1
 for v in $(compgen -v VL_); do printf '%s=%s\\0' "$v" "\${!v}"; done`;
 
 export function parseDump(out: string): Conf {
   const c: Conf = {};
   for (const rec of out.split("\0")) {
     const i = rec.indexOf("=");
-    if (i > 0) c[rec.slice(0, i)] = rec.slice(i + 1);
+    if (i > 0 && rec.startsWith("VL_")) c[rec.slice(0, i)] = rec.slice(i + 1);   // only VL_* (a config can print anything)
   }
   return c;
 }
 
 type ConfState = "missing" | "present" | "unknown";
+type Env = Record<string, string | undefined>;
 
-// The file statusline.sh would read: ${CORALLINE_CONFIG:-$HOME/.claude/coralline.conf}
-// (an empty HOME falls back to the OS home directory), and whether it is there.
-// ENOENT/ENOTDIR mean no config; any other error, or a lookup stuck for 5 s on a dead
-// mount, means one may exist that cannot be read.
-async function locate(): Promise<{ file: string; home: string; state: ConfState }> {
-  const home = process.env.HOME || homedir();
-  const file = process.env.CORALLINE_CONFIG || `${home}/.claude/coralline.conf`;
+// A path whose stat once hung past the bound: a dead mount keeps a libuv thread busy,
+// so it is not asked again in this process (the pool has 4 threads).
+const stuck = new Set<string>();
+
+function bounded<T>(p: Promise<T>, onTimeout: () => T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const state = await Promise.race([
-    stat(file).then((): ConfState => "present",
-      (e: { code?: string }) => (e.code === "ENOENT" || e.code === "ENOTDIR" ? "missing" : "unknown")),
-    new Promise<ConfState>((r) => { timer = setTimeout(() => r("unknown"), 5000); }),
-  ]);
-  clearTimeout(timer);
-  return { file, home, state };
+  return Promise.race([p, new Promise<T>((r) => { timer = setTimeout(() => r(onTimeout()), 5000); })])
+    .finally(() => clearTimeout(timer));
 }
 
-// Never rejects. Quota stays on only when the config is missing or was read; no bash,
-// a timeout, an unreadable, unparsable or unreachable config all give the default look
-// (or whatever bash could source) with VL_PI_QUOTA=0: an unread opt-out must not turn
-// into credentialed requests.
+// The file statusline.sh reads, exactly: ${CORALLINE_CONFIG:-$HOME/.claude/coralline.conf},
+// so an empty HOME means /.claude/... in both. Only a regular file counts, as its
+// [ -f ]. ENOENT/ENOTDIR or a non-file mean no config; any other error, or a lookup
+// stuck for 5 s, means one may exist that cannot be read.
+async function locate(e: Env): Promise<{ file: string; state: ConfState }> {
+  const file = e.CORALLINE_CONFIG || `${e.HOME ?? homedir()}/.claude/coralline.conf`;
+  if (stuck.has(file)) return { file, state: "unknown" };
+  const state = await bounded(
+    stat(file).then((st): ConfState => (st.isFile() ? "present" : "missing"),
+      (err: { code?: string }) => (err.code === "ENOENT" || err.code === "ENOTDIR" ? "missing" : "unknown")),
+    () => { stuck.add(file); return "unknown"; });
+  return { file, state };
+}
+
+function run(args: string[], e: Env): Promise<string | undefined> {
+  return new Promise((done) =>
+    execFile("bash", args, { timeout: 5000, maxBuffer: 1 << 20, env: e }, (err, out) => done(err ? undefined : out)));
+}
+
+// Readable and parsing (extglob on, so a config that enables it still parses).
+// The exit status of sourcing is not used: a valid config's last command may return 1.
+async function readable(file: string, e: Env): Promise<boolean> {
+  if (!(await bounded(access(file, constants.R_OK).then(() => true, () => false), () => false))) return false;
+  return (await run(["-O", "extglob", "-n", file], e)) !== undefined;
+}
+
+// Never rejects. Quota stays on only when the config is missing, or present, readable
+// and parsing, and the dump came back whole. No bash, a timeout, an unreadable,
+// unparsable or unreachable config, or a dump without VL_PI_QUOTA (always assigned
+// before the config runs) give whatever look bash could source with VL_PI_QUOTA=0:
+// an unread opt-out must not turn into credentialed requests.
 export async function loadConf(): Promise<Conf> {
-  const { file, home, state } = await locate();
-  const out = await new Promise<string | undefined>((done) =>
-    execFile("bash", ["-c", DUMP], {
-      timeout: 5000, maxBuffer: 1 << 20,
-      env: { ...process.env, HOME: home, CORALLINE_PI_CONF: state === "present" ? file : "" },
-    }, (err, stdout) => done(err ? undefined : stdout)));
+  const e: Env = { ...process.env };
+  delete e.BASH_ENV;   // nothing but the config itself runs before the dump
+  delete e.ENV;
+  const { file, state } = await locate(e);
+  const ok = state === "missing" || (state === "present" && (await readable(file, e)));
+  const out = await run(["-c", DUMP], { ...e, CORALLINE_PI_CONF: state === "present" ? file : "" });
   const c = out === undefined ? {} : parseDump(out);
-  const read = c._CORALLINE_READ === "1";
-  delete c._CORALLINE_READ;
-  if (out === undefined || state === "unknown" || (state === "present" && !read)) c.VL_PI_QUOTA = "0";
+  if (!ok || out === undefined || c.VL_PI_QUOTA === undefined) c.VL_PI_QUOTA = "0";
   return resolveConf(c);
 }

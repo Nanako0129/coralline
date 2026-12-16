@@ -64,7 +64,7 @@ test("git status parser", () => {
 });
 
 test("config normalization mirrors statusline.sh", () => {
-  assert.deepEqual(parseDump("VL_A=1\0VL_B=x=y\0"), { VL_A: "1", VL_B: "x=y" });
+  assert.deepEqual(parseDump("VL_A=1\0VL_B=x=y\0_CORALLINE_READ=1\0X=2\0"), { VL_A: "1", VL_B: "x=y" });
   const c = resolveConf({ VL_STYLE: "classic", VL_ASCII: "1", VL_BAR_WIDTH: "99", VL_WARN_PCT: "90", VL_HOT_PCT: "10" });
   assert.equal(c.VL_STYLE, "lean");
   assert.equal(c.VL_LEAN_BG, "238");
@@ -94,6 +94,11 @@ test("quota stays on only for a missing or fully read config", async () => {
     assert.deepEqual(await quota(file('VL_STYLE="lean"\n[ -n "" ] && true\n')), ["1", "lean"]);        // last command returns 1
     assert.deepEqual(await quota(file('VL_STYLE="lean"\nVL_PI_QUOTA=0\n')), ["0", "lean"]);            // the opt-out itself
     assert.deepEqual(await quota(file('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n')), ["0", "lean"]);   // syntax error before it
+    assert.deepEqual(await quota(file('shopt -s extglob\ncase x in @(x|y)) VL_STYLE="lean";; esac\n')), ["1", "lean"]);  // extglob config
+    assert.deepEqual(await quota(dir), ["1", "pill"]);                                                // a directory is no config ([ -f ])
+    // Nothing the config runs can vouch for it: forged markers and a redefined compgen.
+    assert.deepEqual(await quota(file('_cor_ok=1\nprintf "_CORALLINE_READ=1\\0" >&255\nif then fi\n')), ["0", "pill"]);
+    assert.deepEqual(await quota(file('VL_PI_QUOTA=0\ncompgen() { :; }\n')), ["0", "pill"]);
     // Default path: $HOME/.claude/coralline.conf.
     const h1 = join(dir, "h1"); mkdirSync(join(h1, ".claude"), { recursive: true });
     writeFileSync(join(h1, ".claude", "coralline.conf"), 'VL_STYLE="lean"\n');
