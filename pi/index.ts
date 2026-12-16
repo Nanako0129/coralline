@@ -256,10 +256,11 @@ export default function coralline(pi: ExtensionAPI) {
     if (usage?.reasoning > 0) countsReasoning.add(mkey);
     const r = decodeRate({ out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
       hidden, toolOpened, deltas, firstDelta, respStart, end });
-    // A request that failed before streaming clears the rate rather than leaving the previous
-    // response's as the latest; a response too short to time (one delta) keeps it.
+    // A response with no output to time (it failed before streaming, or was aborted before
+    // reporting usage) clears the rate rather than leaving the previous response's as the
+    // latest; a positive output too short to time (one delta) keeps it.
     if (r) { toks = r.toks; toksFloor = r.floor; }
-    else if (!firstDelta) { toks = undefined; toksFloor = false; }
+    else if (!firstDelta || !(usage?.output > 0)) { toks = undefined; toksFloor = false; }
     if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
     if (prompted(usage)) liveTouch.set(mkey, end);
