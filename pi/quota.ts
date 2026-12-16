@@ -4,7 +4,8 @@
 //   - the provider has an adapter below (everything else, incl. github-copilot, gets {}),
 //   - the model's baseUrl origin is that provider's official origin,
 //   - pi's resolved auth (getApiKeyAndHeaders) is ok, its baseUrl (if any) has the same
-//     origin, and its headers carry no Authorization override,
+//     origin, and its headers carry no Authorization override (except an adapter that
+//     opts in with bearerFromHeaders: there the single plain Bearer header IS the token),
 // and then only in headers, to one fixed GET URL on that origin, redirects refused.
 // Only numbers leave this module: no provider strings, plan names, ids or error text.
 
@@ -170,7 +171,9 @@ const ADAPTERS = new Map<string, Adapter>([
       const o = obj(b);
       const reset = iso(o?.resetTime);
       // proto3 drops a zero: a reset with no percentage means 0% left; {} means no data.
-      const rem = num(o?.remainingPercentage) ?? (reset !== undefined && o?.remainingPercentage === undefined ? 0 : undefined);
+      // Only a reset win() would keep (2020 .. now + 40 d) can stand in for that zero.
+      const validReset = reset !== undefined && reset >= MIN_RESET && reset <= now + MAX_RESET_AHEAD;
+      const rem = num(o?.remainingPercentage) ?? (validReset && o?.remainingPercentage === undefined ? 0 : undefined);
       // ponytail: modelUsages is each model's share of what was used, not its own quota: not shown.
       const w = rem === undefined || !(rem >= 0 && rem <= 100) ? undefined : win(100 - rem, reset, now);
       return w ? { seven: { ...w, label: "mo" } } : {};

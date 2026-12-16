@@ -463,6 +463,8 @@ test("google-ai-ultra: proto3 zero, empty answer and bad numbers", async () => {
   const cases: [unknown, unknown][] = [
     [{ resetTime: isoAt(NOW + 86400) }, { seven: { pct: 100, resetsAt: NOW + 86400, label: "mo" } }],   // 0% left, field omitted
     [{}, {}],                                                                                          // no data, not "used up"
+    [{ resetTime: "1970-01-01T00:00:00Z" }, {}],                                                      // implausible reset: no inferred zero
+    [{ resetTime: isoAt(NOW + 90 * 86400) }, {}],                                                     // too far out, same
     [{ remainingPercentage: 150, resetTime: isoAt(NOW + 86400) }, {}],
     [{ remainingPercentage: "40", resetTime: isoAt(NOW + 86400) }, {}],                               // no string coercion
     [{ remainingPercentage: 100 }, { seven: { pct: 0, label: "mo" } }],
