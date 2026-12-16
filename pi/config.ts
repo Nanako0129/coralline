@@ -172,7 +172,7 @@ async function locate(e: Env): Promise<{ file: string; state: ConfState }> {
   const state = await bounded(
     stat(file).then((st): ConfState => (st.isFile() ? "present" : "missing"),
       (err: { code?: string }) => (err.code === "ENOENT" || err.code === "ENOTDIR" ? "missing" : "unknown")),
-    () => { stuck.add(file); return "unknown"; });
+    (): ConfState => { stuck.add(file); return "unknown"; });
   return { file, state };
 }
 
