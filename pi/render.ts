@@ -157,7 +157,7 @@ function limitPill(label: string, w: Window | undefined, bgc: string, c: Conf, n
 // streamed (or the model does not reason) the first delta opens the decode window. When it
 // ran hidden (an OpenAI-style or proxied stream) the first delta comes after it: subtract
 // the reasoning tokens if the provider reports them, else time the whole request from
-// respStart and mark the rate a floor (drawn with ≥). undefined = keep the previous rate.
+// respStart and mark the rate a floor (drawn with ≥). undefined = nothing measurable.
 export function decodeRate(out: unknown, reasoning: unknown, hidden: boolean, firstDelta: number, respStart: number, end: number): { toks: number; floor: boolean } | undefined {
   if (!firstDelta || typeof out !== "number" || !(out > 0) || end - firstDelta < 2) return;
   if (!hidden || reasoning === 0) return { toks: (out * 1000) / (end - firstDelta), floor: false };

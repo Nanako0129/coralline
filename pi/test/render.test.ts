@@ -314,7 +314,7 @@ test("decodeRate: hidden reasoning never inflates tok/s", () => {
   assert.deepEqual(decodeRate(1000, 600, true, 700, 0, 1100), { toks: 1000, floor: false });          // breakdown: visible tokens only
   assert.deepEqual(decodeRate(1000, undefined, true, 700, 100, 1100), { toks: 1000, floor: true });     // no breakdown: whole request, ≥
   assert.deepEqual(decodeRate(1000, 1000, true, 700, 100, 1100), { toks: 1000, floor: true });          // reasoning == output: not usable
-  assert.equal(decodeRate(1000, undefined, true, 700, 0, 1100), undefined);                           // no request stamp: keep the last rate
+  assert.equal(decodeRate(1000, undefined, true, 700, 0, 1100), undefined);                           // no request stamp: nothing measurable
   assert.equal(decodeRate(0, undefined, false, 700, 0, 1100), undefined);
   assert.equal(decodeRate(1000, undefined, false, 0, 0, 1100), undefined);
   assert.equal(decodeRate(1000, undefined, false, 700, 0, 701), undefined);

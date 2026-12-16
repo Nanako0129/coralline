@@ -39,6 +39,10 @@ function runGit(cwd: string, args: string[]): Promise<string | undefined> {
       (err, out) => done(err ? undefined : out)));
 }
 
+// A response touched the prompt cache only if the provider read a prompt: a request that
+// failed before streaming ends with all-zero usage.
+const prompted = (u: any) => !!u && (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0) > 0;
+
 export default function coralline(pi: ExtensionAPI) {
   let conf: Conf = resolveConf({});
   let requestRender = () => {};
@@ -49,6 +53,11 @@ export default function coralline(pi: ExtensionAPI) {
   // refresh), epoch ms. toks: first streamed delta of the response in flight, and the
   // last measured rate.
   let cacheTouched = 0;
+  // A "warm" decision only starts the warming request; pi persists a cache_warm usage
+  // entry once it succeeds, with no extension event for it. Between the two, the ticker
+  // re-reads the session (refresh) until that entry lands or 60 s pass.
+  let warmCtx: ExtensionContext | undefined;
+  let warmSince = 0;
   let firstDelta = 0;
   let toks: number | undefined;
   let reqStart = 0;
@@ -119,7 +128,14 @@ export default function coralline(pi: ExtensionAPI) {
       all += (u.cacheRead || 0) + (u.cacheWrite || 0) + (u.input || 0);
       // A stored response carries its request start; message_end below records the real
       // end live, so only a resumed session counts down from a few seconds early.
-      if (typeof e.message.timestamp === "number") cacheTouched = Math.max(cacheTouched, e.message.timestamp);
+      if (prompted(u) && typeof e.message.timestamp === "number") cacheTouched = Math.max(cacheTouched, e.message.timestamp);
+    }
+    for (const e of ctx.sessionManager.getEntries() as any[]) {
+      if (e.type !== "usage" || e.kind !== "cache_warm") continue;
+      const t = Date.parse(e.timestamp);
+      if (!Number.isFinite(t)) continue;
+      cacheTouched = Math.max(cacheTouched, t);
+      if (t >= warmSince) warmCtx = undefined;
     }
     st.cacheHit = all > 0 ? (cr / all) * 100 : undefined;
     // Lifetime of the tier pi requests (PI_CACHE_RETENTION=long selects the long one);
@@ -147,7 +163,10 @@ export default function coralline(pi: ExtensionAPI) {
       requestRender = () => tui.requestRender();
       const unsub = footerData.onBranchChange(() => void refreshGit(st.cwd));
       // Clock, duration and countdowns move without any pi event; render() is pure formatting.
-      ticker = setInterval(requestRender, 1000);
+      ticker = setInterval(() => {
+        if (warmCtx && Date.now() - warmSince > 60_000) warmCtx = undefined;
+        if (warmCtx) refresh(warmCtx); else requestRender();
+      }, 1000);
       ticker.unref?.();
       return {
         dispose() { unsub(); if (ticker) clearInterval(ticker); requestRender = () => {}; },
@@ -215,17 +234,21 @@ export default function coralline(pi: ExtensionAPI) {
     if (!live || e.message.role !== "assistant") return;
     const end = Date.now(), usage = (e.message as any).usage;
     const hidden = !sawThinking && !!ctx.model?.reasoning && pi.getThinkingLevel() !== "off";
+    // A response with nothing measurable (a request that failed before streaming) clears
+    // the rate rather than leaving the previous response's as the latest.
     const r = decodeRate(usage?.output, usage?.reasoning, hidden, firstDelta, respStart, end);
-    if (r) { toks = r.toks; toksFloor = r.floor; }
+    toks = r?.toks; toksFloor = !!r?.floor;
+    if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
-    cacheTouched = Math.max(cacheTouched, end);
+    if (prompted(usage)) cacheTouched = Math.max(cacheTouched, end);
     refresh(ctx);
   });
-  // A warming refresh keeps the cache alive. ponytail: pi's own decision is read here;
-  // a later extension that overrides it to "stop" is not seen.
+  // A warming refresh keeps the cache alive once it succeeds (see warmCtx). ponytail: pi's
+  // own decision is read here; a later extension that overrides it to "stop" only costs
+  // 60 s of one-per-second session reads.
   pi.on("cache_warming_decision", async (e, ctx) => {
-    if (live && e.action === "warm") { cacheTouched = Date.now(); refresh(ctx); }
+    if (live && e.action === "warm") { warmCtx = ctx; warmSince = Date.now(); }
   });
-  pi.on("session_shutdown", async () => { quota.dispose(); if (ticker) clearInterval(ticker); });
+  pi.on("session_shutdown", async () => { warmCtx = undefined; quota.dispose(); if (ticker) clearInterval(ticker); });
 }
 
