@@ -73,6 +73,25 @@ jobs:
           done
           exit "$fail"
 
+  pi:
+    # The pi footer extension (pi/). Its golden test renders through statusline.sh
+    # too, so macOS keeps it honest against bash 3.2 (config dump included).
+    # Node 24 runs the .ts files directly (type stripping); no install step.
+    name: pi extension (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: node --test
+        run: HOME="$(mktemp -d)" node --test pi/test/*.test.ts
+
   windows:
     # The native PowerShell renderer and installer. test-statusline-ps1.ps1 runs
     # differential checks against statusline.sh with Git Bash as the oracle, so

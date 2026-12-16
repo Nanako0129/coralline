@@ -23,6 +23,13 @@ Check the actual shell and tools before choosing a path:
 - If this is native Windows PowerShell 5.1 without Bash, follow the
   [native one-line installer](README.md#windows-without-git-bash). Do not run
   `install.sh`, do not install `jq`, and do not expect a wizard.
+- If the user also (or only) wants coralline in the pi coding agent, run
+  `pi install git:github.com/Nanako0129/coralline` once pi is installed. The pi
+  extension reads the same `~/.claude/coralline.conf`, so the interview and
+  config below still apply; with no config it uses the default look. It needs
+  `bash` on PATH to read the config, and asks the active provider's quota
+  endpoint unless the config sets `VL_PI_QUOTA=0`. See
+  [pi (coding agent)](README.md#pi-coding-agent).
 
 For the native path, explain that `install.ps1` writes only `statusline.ps1` and
 the ten shipped themes under `$HOME\.claude\coralline` (plus `statusline.sh` when

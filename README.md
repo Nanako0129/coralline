@@ -301,6 +301,20 @@ On Windows, copy the `statusLine.command` the installer wrote into Claude Code's
 - `subagents` counts the subagents agy is running (agy draws their rows itself, so the Claude Code subagent panel has no agy counterpart).
 - agy redraws the status line when its state changes, not on a timer, so `clock` and the countdowns hold still while a session sits idle.
 
+### pi (coding agent)
+
+coralline also replaces the footer of the [pi coding agent](https://pi.dev/) with a native TypeScript extension (`pi/`), installed as a pi package:
+
+```bash
+pi install git:github.com/Nanako0129/coralline
+```
+
+To try it for one session without installing, run `pi -e /path/to/coralline/pi/index.ts`. The extension draws the same bar from the same `~/.claude/coralline.conf` (or `CORALLINE_CONFIG`) and theme: bash evaluates the config once per session start, with `CORALLINE_HOST=pi` exported so a config can branch on it, and the footer itself never forks. A test renders every theme and style through both renderers and requires identical output.
+
+- Segments: `dir`, `project`, `git`, `model`, `effort` (pi's thinking level, shown for reasoning models), `ctx`, `cost`, `duration`, `clock`, `node`, `python`, `limit5h`, `limit7d`. The others have no pi data and stay hidden. Texts other extensions set with `ctx.ui.setStatus()` keep their own line under the bar, as in pi's built-in footer.
+- `limit5h` and `limit7d` show the plan quota of the active model's provider: `openai-codex` (ChatGPT plan), `kimi-coding`, `zai` / `zai-coding-cn` (GLM Coding Plan) and `opencode-go`. The extension asks the provider's usage endpoint with the credential pi already resolved for that model, at most once a minute and only after a response, a model switch or a session start. Only OpenCode documents its endpoint; the others are undocumented and can change without notice; a failed or unrecognized answer hides the pills. Set `VL_PI_QUOTA=0` to turn every quota request off. Other providers, GitHub Copilot and Google AI Ultra included, show no quota.
+- The credential is sent only to that provider's official origin, and only when the model's own base URL is that origin, so a custom base URL or proxy never receives it. Nothing is written to disk, and no token, account ID or provider message reaches the footer.
+
 ### Trust and security
 
 The default `main/INSTALL.md`, `main/UPGRADE.md`, and `main/install.sh` URLs are mutable remote inputs. Read the selected [`INSTALL.md`](./INSTALL.md), [`install.sh`](./install.sh), and [`install.ps1`](./install.ps1) before running them.
