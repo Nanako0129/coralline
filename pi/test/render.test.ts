@@ -117,6 +117,11 @@ test("quota stays on only for a missing or fully read config", async () => {
       chmodSync(join(h2, ".claude"), 0o000); locked.push(join(h2, ".claude"));
       assert.deepEqual(await quota(undefined, h2), ["0", "pill"]);                                      // EACCES on the way
     }
+    // No usable temp dir for the private copy: still resolves (the footer must install), quota off.
+    const savedTmp = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+    process.env.TMPDIR = process.env.TMP = process.env.TEMP = join(dir, "no-such-tmp");
+    try { assert.deepEqual(await quota(file('VL_STYLE="lean"\n')), ["0", "pill"]); }
+    finally { for (const [k, v] of Object.entries(savedTmp)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     process.env.PATH = "/nonexistent";   // no bash at all
     assert.deepEqual(await quota(join(dir, "none.conf")), ["0", "pill"]);
   } finally {

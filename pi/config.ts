@@ -200,12 +200,16 @@ export async function loadConf(): Promise<Conf> {
     : await bounded(readFile(file).then((b) => b, () => undefined), (): Buffer | undefined => { stuck.add(file); return undefined; });
   let dir: string | undefined;
   let copy = "";
-  if (bytes) {
-    dir = await mkdtemp(join(tmpdir(), "coralline-pi-"));   // 0700
-    copy = join(dir, "coralline.conf");
-    await writeFile(copy, Buffer.concat([bytes, Buffer.from(`\n${END}=1\n`)]), { mode: 0o600 });
-  }
   try {
+    if (bytes) {
+      // A temp dir that cannot be made or written leaves copy "" (nothing sourced,
+      // quota off) rather than rejecting, which would leave pi without a footer.
+      try {
+        dir = await mkdtemp(join(tmpdir(), "coralline-pi-"));   // 0700
+        await writeFile(join(dir, "coralline.conf"), Buffer.concat([bytes, Buffer.from(`\n${END}=1\n`)]), { mode: 0o600 });
+        copy = join(dir, "coralline.conf");
+      } catch { /* copy stays "" */ }
+    }
     const out = await run(["-c", DUMP], { ...e, CORALLINE_PI_CONF: copy });
     const c = out === undefined ? {} : parseDump(out);
     const ranToEnd = c[END] === "1";
