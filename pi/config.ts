@@ -7,7 +7,9 @@
 // runs so a config can branch on it.
 
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 
 export type Conf = Record<string, string>;
 
@@ -151,8 +153,18 @@ export function parseDump(out: string): Conf {
 // with quota OFF: a config that could not be read may hold VL_PI_QUOTA=0, and an
 // unread opt-out must not turn into credentialed requests.
 export function loadConf(): Promise<Conf> {
+  const home = process.env.HOME ?? homedir();
+  // bash's [ -e ] cannot tell "no such file" from "a directory on the way is not
+  // searchable" (EACCES); only a genuinely missing config keeps quota on.
+  let hidden = false;
+  try { statSync(process.env.CORALLINE_CONFIG || join(home, ".claude", "coralline.conf")); }
+  catch (e) { hidden = (e as { code?: string }).code !== "ENOENT"; }
   return new Promise((done) => {
-    execFile("bash", ["-c", DUMP], { timeout: 5000, maxBuffer: 1 << 20, env: { ...process.env, HOME: process.env.HOME ?? homedir() } },
-      (err, stdout) => done(resolveConf(err ? { VL_PI_QUOTA: "0" } : parseDump(stdout))));
+    execFile("bash", ["-c", DUMP], { timeout: 5000, maxBuffer: 1 << 20, env: { ...process.env, HOME: home } },
+      (err, stdout) => {
+        const c = err ? { VL_PI_QUOTA: "0" } : parseDump(stdout);
+        if (hidden) c.VL_PI_QUOTA = "0";
+        done(resolveConf(c));
+      });
   });
 }

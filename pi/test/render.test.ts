@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
@@ -87,7 +87,15 @@ test("a config that cannot be read turns quota off; a missing one keeps the defa
     assert.deepEqual(await quota(), ["1", "pill"]);                                   // no file
     assert.deepEqual(await quota('VL_STYLE="lean"\n[ -n "" ] && true\n'), ["1", "lean"]);   // last command returns 1: fine
     assert.deepEqual(await quota('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n'), ["0", "lean"]);  // syntax error before the opt-out
-    if (process.getuid?.() !== 0) assert.deepEqual(await quota('VL_PI_QUOTA=1\n', 0o000), ["0", "pill"]);  // unreadable
+    if (process.getuid?.() !== 0) {
+      assert.deepEqual(await quota('VL_PI_QUOTA=1\n', 0o000), ["0", "pill"]);  // unreadable
+      const locked = join(dir, "locked");   // a directory on the path is not searchable (EACCES, not ENOENT)
+      mkdirSync(locked);
+      writeFileSync(join(locked, "c.conf"), "VL_PI_QUOTA=0\n");
+      chmodSync(locked, 0o000);
+      process.env.CORALLINE_CONFIG = join(locked, "c.conf");
+      try { assert.equal((await loadConf()).VL_PI_QUOTA, "0"); } finally { chmodSync(locked, 0o700); }
+    }
     process.env.PATH = "/nonexistent";   // no bash at all
     assert.deepEqual(await quota(), ["0", "pill"]);
   } finally {
