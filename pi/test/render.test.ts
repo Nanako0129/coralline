@@ -13,6 +13,18 @@ import { clean, fixedEven, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, re
 
 const REPO = resolve(import.meta.dirname, "../..");
 
+// Exact decimal expansion of a non-negative double (finite: m * 2^e has at most 1074 fraction digits).
+function exactDecimal(x: number): string {
+  const v = new DataView(new ArrayBuffer(8));
+  v.setFloat64(0, x);
+  const bits = v.getBigUint64(0), e = Number((bits >> 52n) & 0x7ffn);
+  let m = bits & 0xfffffffffffffn, exp = -1074;
+  if (e) { m |= 1n << 52n; exp = e - 1075; }
+  if (exp >= 0) return (m << BigInt(exp)).toString();
+  const digits = (m * 5n ** BigInt(-exp)).toString().padStart(-exp + 1, "0");   // m / 2^k = m * 5^k / 10^k
+  return `${digits.slice(0, exp)}.${digits.slice(exp)}`;
+}
+
 test("formatters match the bash helpers", () => {
   assert.equal(fmtTok(999), "999");
   assert.equal(fmtTok(1234), "1.2k");
@@ -32,12 +44,13 @@ test("formatters match the bash helpers", () => {
   assert.equal(fixedEven(3.5, 0), "4");
   assert.equal(fixedEven(1.2345, 2), "1.23");
   // printf on the exact double: near-ties go by their true side, exact ties to even.
+  // printf gets the double's exact decimal expansion, so an x86 bash (long double)
+  // reads the same value an arm64 one does.
+  const printf = (x: number, d: number) =>
+    execFileSync("bash", ["-c", `LC_ALL=C printf '%.${d}f' ${exactDecimal(x)}`]).toString();
   for (const [x, d] of [[0.015, 2], [731.555, 2], [0.0425, 3], [5e-9, 8], [123456789.00195312, 8], [999999999.0009765625, 9], [0, 2], [1e9, 0]] as const)
-    assert.equal(fixedEven(x, d), execFileSync("bash", ["-c", `LC_ALL=C printf '%.${d}f' ${x}`]).toString(), `${x} @${d}`);
-  for (let k = 5; k < 200000; k += 1000) {   // 200 x.xx5 values (none an exact tie)
-    const x = k / 1000;
-    assert.equal(fixedEven(x, 2), execFileSync("bash", ["-c", `LC_ALL=C printf '%.2f' ${x}`]).toString(), String(x));
-  }
+    assert.equal(fixedEven(x, d), printf(x, d), `${x} @${d}`);
+  for (let k = 5; k < 200000; k += 1000) assert.equal(fixedEven(k / 1000, 2), printf(k / 1000, 2), String(k / 1000));
   assert.equal(trunc("feature-branch-name", 9), "feat…name");
   assert.equal(textWidth("\x1b[1m中文ab\x1b[0m"), 6);
   assert.equal(clean("a\x1b[31mb\x07c\x9b"), "a[31mbc");
@@ -142,9 +155,9 @@ test("golden parity: head rows, cost ties, extended defaults, tight wraps", asyn
     { conf: 'VL_HEAD_SEGMENTS="dir"\nVL_SEGMENTS="project model"' },
     { conf: 'VL_SEGMENTS="cost"', cost: 0.125 },
     { conf: 'VL_SEGMENTS="cost"\nVL_COST_DECIMALS=0', cost: 2.5 },
-    { conf: 'VL_SEGMENTS="cost"', cost: 0.015 },
-    { conf: 'VL_SEGMENTS="cost"', cost: 731.555 },
-    { conf: 'VL_SEGMENTS="cost"\nVL_COST_DECIMALS=3', cost: 0.0425 },
+    // Near-ties (0.015) stay in the unit test above: jq hands statusline.sh a decimal
+    // string, which an x86 bash reads as a long double, not as pi's double.
+    { conf: 'VL_SEGMENTS="cost"\nVL_COST_ALWAYS_SHOW=1', cost: 5e-324 },
     { conf: 'VL_SEGMENTS="cost model"\nVL_BG_COST="$VL_BG_LINES"\nVL_BG_MODEL="$VL_BG_STYLE"' },
     { conf: 'VL_SEGMENTS="$VL_SEGMENTS duration"\nVL_CLOCK=off' },   // clock off: bash reads its own clock
     ...[40, 55, 64, 75, 88, 101].map((columns) => ({ conf: `VL_LAYOUT="auto"\nVL_SEGMENTS="${SEGS}"`, columns })),

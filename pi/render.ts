@@ -173,7 +173,10 @@ const SEGS: Record<string, SegFn> = {
   limit7d: (c, s) => limitPill("7d", s.seven, c.VL_BG_7D, c, s.now),
   cost(c, s) {
     let v = s.cost;
-    if (v === undefined || !Number.isFinite(v) || v < 0 || v > 1e9) return;
+    // statusline.sh's printf rejects most subnormals (strtod ERANGE): 5e-324..1e-310 hide
+    // there, 2.225073858507201e-308 shows. ponytail: the exact cut is libc's; 1e-308 matches
+    // every value measured on macOS, and no real cost lives down here.
+    if (v === undefined || !Number.isFinite(v) || v < 0 || v > 1e9 || (v > 0 && v < 1e-308)) return;
     if (v === 0 && c.VL_COST_ALWAYS_SHOW !== "1") return;
     return { bg: c.VL_BG_COST, txt: `${fg(c.VL_FG_TEXT)} $${fixedEven(v, +c.VL_COST_DECIMALS)} ` };
   },
