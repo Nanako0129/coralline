@@ -138,6 +138,12 @@ test("unknown segments and missing data render nothing", () => {
   assert.deepEqual(render(c, { now: 0, width: 80, home: "/h", cwd: "/h/x" }), []);
 });
 
+test("a window label replaces the slot's 5h/7d (monthly allowance)", () => {
+  const c = resolveConf({ VL_SEGMENTS: "limit7d", VL_ASCII: "1" });
+  const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h", seven: { pct: 36, resetsAt: 10 * 86400, label: "mo" } });
+  assert.match(row.replace(/\x1b\[[0-9;]*m/g, ""), / mo ##--- 36% ↺10d00h /);
+});
+
 test("terminal escapes in names are stripped", () => {
   const c = resolveConf({ VL_SEGMENTS: "dir model" });
   const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h/evil\x1b]0;pwn\x07", model: "M\x1b[2J" });

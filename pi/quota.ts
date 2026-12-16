@@ -4,7 +4,8 @@
 //   - the provider has an adapter below (everything else, incl. github-copilot, gets {}),
 //   - the model's baseUrl origin is that provider's official origin,
 //   - pi's resolved auth (getApiKeyAndHeaders) is ok, its baseUrl (if any) has the same
-//     origin, and its headers carry no Authorization override,
+//     origin, and its headers carry no Authorization override (except an adapter that
+//     opts in with bearerFromHeaders: there the single plain Bearer header IS the token),
 // and then only in headers, to one fixed GET URL on that origin, redirects refused.
 // Only numbers leave this module: no provider strings, plan names, ids or error text.
 
@@ -20,6 +21,9 @@ interface Adapter {
   url: string;
   headers(token: string): Record<string, string> | undefined;   // undefined = refuse (gate)
   parse(body: unknown, now: number): Windows;                      // now: epoch seconds
+  // pi hands this provider's credential over as the request's own Authorization header
+  // (no apiKey). Only then is that header the token rather than an override.
+  bearerFromHeaders?: true;
 }
 
 const MIN_INTERVAL_MS = 60_000;     // at most one fetch per provider per minute
@@ -37,8 +41,16 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const count = (v: unknown): number | undefined =>
   typeof v === "string" ? (/^\d{1,15}$/.test(v) ? Number(v) : undefined)
   : Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : undefined;
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
-const iso = (v: unknown): number | undefined => (typeof v === "string" && ISO.test(v) ? num(Date.parse(v) / 1000) : undefined);
+const ISO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+// Date.parse rolls an impossible date over (2026-02-30 becomes March 2): check the
+// calendar first, so a malformed timestamp is rejected rather than moved.
+const iso = (v: unknown): number | undefined => {
+  const m = typeof v === "string" ? ISO.exec(v) : null;
+  if (!m) return;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate() || h > 23 || mi > 59 || s > 59) return;
+  return num(Date.parse(v as string) / 1000);
+};
 const ratio = (used: number, cap: number) => Math.min(100, Math.max(0, (used / cap) * 100));
 
 function win(pct: number | undefined, reset: number | undefined, now: number): Window | undefined {
@@ -153,6 +165,30 @@ const ADAPTERS = new Map<string, Adapter>([
   }],
   ["zai", zai("https://api.z.ai")],
   ["zai-coding-cn", zai("https://open.bigmodel.cn")],
+  // Google AI Ultra plan (pi's toAuth: the access token as a plain Bearer header, no DPoP
+  // on model calls). Undocumented account-level meter, reported working on the same
+  // generative-language.peruserquota scope; the per-model form answers {}. One monthly
+  // pool shared by every model: it rides in the 7d slot labelled "mo".
+  // { remainingPercentage: 0..100, resetTime: RFC 3339, modelUsages: [...] }
+  ["google-ai-ultra", {
+    origin: "https://generativelanguage.googleapis.com",
+    url: "https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota",
+    headers: bearer,
+    bearerFromHeaders: true,
+    parse(b, now) {
+      const o = obj(b);
+      const reset = iso(o?.resetTime);
+      // proto3 drops a zero: a reset with no percentage means 0% left; {} means no data.
+      // Only a reset win() would keep (2020 .. now + 40 d) can stand in for that zero.
+      const validReset = reset !== undefined && reset >= MIN_RESET && reset <= now + MAX_RESET_AHEAD;
+      // A resetTime that is present but not plausible discredits the whole answer: no window.
+      if (o?.resetTime !== undefined && !validReset) return {};
+      const rem = num(o?.remainingPercentage) ?? (validReset && o?.remainingPercentage === undefined ? 0 : undefined);
+      // ponytail: modelUsages is each model's share of what was used, not its own quota: not shown.
+      const w = rem === undefined || !(rem >= 0 && rem <= 100) ? undefined : win(100 - rem, reset, now);
+      return w ? { seven: { ...w, label: "mo" } } : {};
+    },
+  }],
   // Documented at https://opencode.ai/docs/go/ ("Usage"), unlike the other endpoints here.
   ["opencode-go", {
     origin: "https://opencode.ai",
@@ -222,10 +258,16 @@ export function createQuota(onUpdate: () => void, opts: QuotaOptions = {}) {
     let auth: Awaited<ReturnType<ExtensionContext["modelRegistry"]["getApiKeyAndHeaders"]>>;
     try { auth = await ctx.modelRegistry.getApiKeyAndHeaders(model); } catch { return fail(p, "gate"); }
     if (!current()) { next.delete(p); return; }   // model changed while resolving: nothing was sent
-    const token = auth.ok ? auth.apiKey : undefined;
+    const authz = Object.entries(auth.ok ? auth.headers ?? {} : {}).filter(([k]) => k.toLowerCase() === "authorization");
+    // An Authorization header is an override for every provider except one whose token
+    // arrives that way: then it must be the only such header, a plain Bearer token, and
+    // no apiKey besides.
+    const fromHeader = a.bearerFromHeaders && auth.ok && auth.apiKey === undefined && authz.length === 1
+      && typeof authz[0][1] === "string" ? /^Bearer ([A-Za-z0-9._~+/-]+=*)$/.exec(authz[0][1])?.[1] : undefined;
+    const token = auth.ok ? (fromHeader ?? auth.apiKey) : undefined;
     if (!auth.ok || typeof token !== "string" || !token
       || (auth.baseUrl !== undefined && originOf(auth.baseUrl) !== a.origin)
-      || Object.keys(auth.headers ?? {}).some((k) => k.toLowerCase() === "authorization")) return fail(p, "gate");
+      || (authz.length > 0 && fromHeader === undefined)) return fail(p, "gate");
     const headers = a.headers(token);
     if (!headers) return fail(p, "gate");
     const fp = createHash("sha256").update(token).digest("hex");
