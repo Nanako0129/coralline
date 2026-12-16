@@ -336,6 +336,24 @@ test("staleness: result dropped after a model switch mid-flight", async () => {
   await flush();
   assert.deepEqual(h.q.get("kimi-coding"), {});
   assert.deepEqual(h.q.get("zai").five, FIX.zai.five);
+  // The dropped kimi request was sent: switching back inside the minute must not send another.
+  ctx.model = { provider: "kimi-coding", id: "m", baseUrl: BASE["kimi-coding"] };
+  h.q.refresh(ctx, true);
+  await flush();
+  assert.equal(h.calls.filter((c) => c.url === URLS["kimi-coding"]).length, 1);
+});
+
+test("a custom-endpoint model of a cached provider drops the official numbers inside the throttle", async () => {
+  const h = harness(() => json(FIX.zai.body));
+  const { ctx } = fakeCtx("zai");
+  h.q.refresh(ctx, true);
+  await flush();
+  assert.deepEqual(h.q.get("zai").five, FIX.zai.five);
+  ctx.model = { provider: "zai", id: "glm", baseUrl: "https://proxy.example/v4" };
+  h.q.refresh(ctx, true);
+  await flush();
+  assert.deepEqual(h.q.get("zai"), {});
+  assert.equal(h.calls.length, 1);
 });
 
 test("staleness: a different token hides the previous account's data at once", async () => {

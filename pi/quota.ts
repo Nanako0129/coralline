@@ -255,7 +255,7 @@ export function createQuota(onUpdate: () => void, opts: QuotaOptions = {}) {
       if (r.five) w.five = r.five;
       if (r.seven) w.seven = r.seven;
     } catch { return fail(p, "parse"); }
-    if (!current() || fpNow.get(p) !== fp) { next.delete(p); return; }   // stale: model/account changed in flight
+    if (!current() || fpNow.get(p) !== fp) return;   // stale: model/account changed in flight (the request was sent: keep the cooldown)
     cache.set(p, { fp, w });
     errors.delete(p);
     onUpdate();
@@ -275,7 +275,15 @@ export function createQuota(onUpdate: () => void, opts: QuotaOptions = {}) {
         const p = ctx.model?.provider;
         active = p;
         const a = p === undefined ? undefined : ADAPTERS.get(p);
-        if (p === undefined || !a || inflight.has(p) || clock() < (next.get(p) ?? 0)) return;
+        if (p === undefined || !a) return;
+        // A model of this provider on a custom endpoint must not inherit the official
+        // account's numbers, even inside the throttle window.
+        if (originOf(ctx.model?.baseUrl) !== a.origin) {
+          errors.set(p, "gate");
+          if (cache.delete(p)) onUpdate();
+          return;
+        }
+        if (inflight.has(p) || clock() < (next.get(p) ?? 0)) return;
         next.set(p, clock() + MIN_INTERVAL_MS);
         const ctrl = new AbortController();
         inflight.set(p, ctrl);
