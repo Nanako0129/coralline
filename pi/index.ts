@@ -171,18 +171,27 @@ export default function coralline(pi: ExtensionAPI) {
     };
     return read;
   }
-  const readFleet = rpcReader("status", (d) => { if (d?.fleet?.version === 1) applyFleet(d.fleet); }, subOn, () => undefined);
+  // A failed or unreadable status read clears the rows rather than leaving finished
+  // children on screen with their elapsed still ticking.
+  const clearFleet = () => { subTasks = []; st.subagents = undefined; requestRender(); };
+  const readFleet = rpcReader("status", (d) => { if (d?.fleet?.version === 1) applyFleet(d.fleet); else clearFleet(); },
+    subOn, () => undefined, clearFleet);
   // Children's spend for the cost pill: the cost method returns what /subagent-cost shows,
   // built from persisted subagent results and async completions, so it is read on turn
   // boundaries (agent_end, a subagent call ending, an async completion), not on a timer.
   // ponytail: unresolvedAsyncChildren > 0 makes it a lower bound, not marked as one.
-  const readCost = rpcReader("cost", (d, snap: number) => {
+  // costGen moves on every branch change: a reply describes the branch it was asked on,
+  // so one that lands after navigation is dropped.
+  let costGen = 0;
+  const readCost = rpcReader("cost", (d, snap: { sub: number; gen: number }) => {
+    if (snap.gen !== costGen) return;
     const v = d?.version === 1 ? d.childTotal?.cost : undefined;
     childCost = typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;   // unreadable: session sum alone
-    subSnap = snap;
+    subSnap = snap.sub;
     st.cost = totalCost();
     requestRender();
-  }, () => listed().includes("cost"), branchSubCost, () => { childCost = undefined; st.cost = totalCost(); requestRender(); });
+  }, () => listed().includes("cost"), () => ({ sub: branchSubCost(), gen: costGen }),
+  () => { childCost = undefined; st.cost = totalCost(); requestRender(); });
   for (const ev of ["subagents:rpc:v1:ready", "subagent:jobs-changed", "subagent:async-started", "subagent:async-complete",
     "subagent:child-status", "subagent:process-terminal"]) pi.events.on(ev, () => readFleet());
   for (const ev of ["subagents:rpc:v1:ready", "subagent:async-complete"]) pi.events.on(ev, () => readCost());
@@ -345,7 +354,12 @@ export default function coralline(pi: ExtensionAPI) {
   on("thinking_level_select", refresh);
   on("turn_end", refresh);
   on("session_compact", refresh);
-  on("session_tree", refresh);
+  on("session_tree", (ctx) => {   // another branch: its own child spend, read afresh
+    costGen++;
+    childCost = undefined;
+    refresh(ctx);
+    readCost();
+  });
   on("agent_end", (ctx) => {
     refresh(ctx);
     readCost();
