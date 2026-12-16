@@ -55,6 +55,7 @@ export const DEFAULTS: Conf = {
   VL_BG_5H: "237",
   VL_BG_7D: "236",
   VL_BG_COST: "212,125,145",
+  VL_BG_BALANCE: "",               // pi only; empty -> VL_BG_COST
   VL_BG_CLOCK: "70,80,110",
   VL_BG_DURATION: "60",
   VL_BG_EFFORT: "141",

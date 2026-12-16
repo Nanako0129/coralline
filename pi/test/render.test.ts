@@ -272,6 +272,16 @@ test("golden parity: cache countdown, long countdown and cold", async () => {
   }
 });
 
+test("balance: credit left on cost's ground, hot once spent, hidden without data", () => {
+  const c = resolveConf({ VL_SEGMENTS: "balance" });
+  const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h", balance: 87.655 });
+  assert.ok(row.includes(`\x1b[48;2;212;125;145m\x1b[38;5;231m $87.66 left `));   // VL_BG_COST, VL_FG_TEXT
+  assert.ok(render(c, { now: 0, width: 0, home: "/h", cwd: "/h", balance: -1.2 })[0].includes(`\x1b[38;5;167m -$1.20 left `));
+  assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);
+  const own = resolveConf({ VL_SEGMENTS: "balance", VL_BG_BALANCE: "30", VL_COST_DECIMALS: "0" });
+  assert.ok(render(own, { now: 0, width: 0, home: "/h", cwd: "/h", balance: 5 })[0].includes(`\x1b[48;5;30m\x1b[38;5;231m $5 left `));
+});
+
 test("cache without a known lifetime draws no countdown or cold; toks matches seg_toks", () => {
   const c = resolveConf({ VL_SEGMENTS: "cache toks" });
   const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h", cacheHit: 75.4, toks: 1234.4 });

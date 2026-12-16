@@ -13,7 +13,8 @@ import { createHash } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Window } from "./render.ts";
 
-type Windows = { five?: Window; seven?: Window };
+// balance: prepaid credit left in USD, for API-key providers that report one.
+type Windows = { five?: Window; seven?: Window; balance?: number };
 type Code = "gate" | "network" | "http_4xx" | "http_5xx" | "timeout" | "too_large" | "parse";
 type Obj = Record<string, unknown>;
 interface Adapter {
@@ -189,6 +190,20 @@ const ADAPTERS = new Map<string, Adapter>([
       return w ? { seven: { ...w, label: "mo" } } : {};
     },
   }],
+  // BazaarLink (an OpenRouter-style gateway a user extension registers as "bazaarlink"):
+  // documented at https://bazaarlink.ai/en/docs/api ("Credits"), Bearer sk-bl- key,
+  // { data: { total_credits, total_usage } } in USD. Left = credits - usage.
+  ["bazaarlink", {
+    origin: "https://api.bazaarlink.ai",
+    url: "https://api.bazaarlink.ai/v1/credits",
+    headers: bearer,
+    parse(b) {
+      const d = obj(obj(b)?.data);
+      const credits = num(d?.total_credits), used = num(d?.total_usage);
+      if (credits === undefined || used === undefined || credits < 0 || used < 0 || credits > 1e9 || used > 1e9) return {};
+      return { balance: credits - used };
+    },
+  }],
   // Documented at https://opencode.ai/docs/go/ ("Usage"), unlike the other endpoints here.
   ["opencode-go", {
     origin: "https://opencode.ai",
@@ -296,6 +311,7 @@ export function createQuota(onUpdate: () => void, opts: QuotaOptions = {}) {
       const r = a.parse(JSON.parse(text), clock() / 1000);
       if (r.five) w.five = r.five;
       if (r.seven) w.seven = r.seven;
+      if (r.balance !== undefined) w.balance = r.balance;
     } catch { return fail(p, "parse"); }
     if (!current() || fpNow.get(p) !== fp) return;   // stale: model/account changed in flight (the request was sent: keep the cooldown)
     cache.set(p, { fp, w });
@@ -344,6 +360,7 @@ export function createQuota(onUpdate: () => void, opts: QuotaOptions = {}) {
       const out: Windows = {}, five = live(e.w.five), seven = live(e.w.seven);
       if (five) out.five = five;
       if (seven) out.seven = seven;
+      if (e.w.balance !== undefined) out.balance = e.w.balance;
       return out;
     },
     // Fixed failure code for diagnostics/tests; never carries provider text.

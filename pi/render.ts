@@ -28,6 +28,7 @@ export interface State {
   cacheHit?: number;           // session prompt-cache hit ratio, 0..100
   cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
   toks?: number;               // output tokens per second of the last response (decode)
+  balance?: number;            // API credit left in USD (pi quota adapters that report one)
 }
 
 const R = "\x1b[0m", BOLD = "\x1b[1m", NORM = "\x1b[22m";
@@ -181,6 +182,15 @@ const SEGS: Record<string, SegFn> = {
   },
   limit5h: (c, s) => limitPill("5h", s.five, c.VL_BG_5H, c, s.now),
   limit7d: (c, s) => limitPill("7d", s.seven, c.VL_BG_7D, c, s.now),
+  // pi only: prepaid API credit left for the active provider (BazaarLink). statusline.sh
+  // has no such segment and skips the name. Cost's ground and decimals; the text turns
+  // to the hot ink once the balance is spent.
+  balance(c, s) {
+    const v = s.balance;
+    if (v === undefined || !Number.isFinite(v)) return;
+    const amt = `${v < 0 ? "-" : ""}$${fixedEven(Math.abs(v), +c.VL_COST_DECIMALS)}`;
+    return { bg: c.VL_BG_BALANCE || c.VL_BG_COST, txt: `${fg(v > 0 ? c.VL_FG_TEXT : c.VL_FG_HOT)} ${amt} left ` };
+  },
   cost(c, s) {
     let v = s.cost;
     // statusline.sh's printf rejects most subnormals (strtod ERANGE): 5e-324..1e-310 hide

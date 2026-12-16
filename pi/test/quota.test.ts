@@ -20,6 +20,7 @@ const BASE: Record<string, string> = {
   "zai": "https://api.z.ai/api/coding/paas/v4",
   "zai-coding-cn": "https://open.bigmodel.cn/api/coding/paas/v4",
   "opencode-go": "https://opencode.ai/inference/go/openai/v1",
+  "bazaarlink": "https://api.bazaarlink.ai/v1",
   "google-ai-ultra": "https://generativelanguage.googleapis.com/v1beta",
 };
 
@@ -512,4 +513,31 @@ test("an impossible calendar date is rejected, not rolled over (2027-02-30 is no
   await flush();
   assert.equal(h.calls.length, 1);
   assert.deepEqual(h.q.get("google-ai-ultra"), {});
+});
+
+// ── bazaarlink: prepaid credit, not a window ──
+test("bazaarlink: credits - usage becomes the balance, Bearer key, fixed URL", async () => {
+  const h = harness(() => json({ data: { total_credits: 100, total_usage: 12.34 } }));
+  const { ctx } = fakeCtx("bazaarlink");
+  h.q.refresh(ctx, true);
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].url, "https://api.bazaarlink.ai/v1/credits");
+  assert.equal((h.calls[0].init.headers as Record<string, string>).Authorization, `Bearer ${TOKEN}`);
+  assert.equal(h.q.get("bazaarlink").balance, 100 - 12.34);
+  h.advance(10 * 86400 * 1000);   // a balance has no reset: get() keeps it
+  assert.equal(h.q.get("bazaarlink").balance, 100 - 12.34);
+});
+
+test("bazaarlink: malformed answers and foreign origins give nothing", async () => {
+  for (const body of [{}, { data: {} }, { data: { total_credits: "100", total_usage: 1 } }, { data: { total_credits: 5, total_usage: -1 } }, { data: { total_credits: 2e9, total_usage: 0 } }]) {
+    const h = harness(() => json(body));
+    h.q.refresh(fakeCtx("bazaarlink").ctx, true);
+    await flush();
+    assert.equal(h.q.get("bazaarlink").balance, undefined, JSON.stringify(body));
+  }
+  const h = harness(() => json({ data: { total_credits: 100, total_usage: 0 } }));
+  h.q.refresh(fakeCtx("bazaarlink", { baseUrl: "https://bazaarlink.example/v1" }).ctx, true);
+  await flush();
+  assert.equal(h.calls.length, 0);
 });
