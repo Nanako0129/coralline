@@ -25,6 +25,9 @@ export interface State {
   python?: string;
   five?: Window;
   seven?: Window;
+  cacheHit?: number;           // session prompt-cache hit ratio, 0..100
+  cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
+  toks?: number;               // output tokens per second of the last response (decode)
 }
 
 const R = "\x1b[0m", BOLD = "\x1b[1m", NORM = "\x1b[22m";
@@ -83,8 +86,13 @@ export function fmtCountdown(resetsAt: number, now: number): string {
   return `${m}m`;
 }
 
-export function fmtDuration(ms: number): string {
+export function fmtDuration(ms: number, secs = false): string {
   const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  if (secs) {
+    if (h > 0) return `${h}h${pad2(m)}m${pad2(s % 60)}s`;
+    if (m > 0) return `${m}m${pad2(s % 60)}s`;
+    return `${s}s`;
+  }
   if (h > 0) return `${h}h${pad2(m)}m`;
   if (m > 0) return `${m}m`;
   return `${s}s`;
@@ -195,6 +203,27 @@ const SEGS: Record<string, SegFn> = {
     if (!s.durationMs || s.durationMs <= 0) return;
     return { bg: c.VL_BG_DURATION, txt: `${fg(c.VL_FG_TEXT)} ⧖ ${fmtDuration(s.durationMs)} ` };
   },
+  // statusline.sh seg_cache: inverted thresholds (a high hit ratio is good), then the
+  // countdown to the cache expiring (seconds under an hour) or "cold". pi knows the
+  // lifetime only for models that declare one; without it there is nothing to count
+  // down to, so neither marker is drawn rather than a "cold" that may be false.
+  cache(c, s) {
+    if (s.cacheHit === undefined || !Number.isFinite(s.cacheHit)) return;
+    const v = round0(s.cacheHit);
+    let left = "";
+    if (s.cacheExp !== undefined) {
+      const diff = Math.floor(s.cacheExp) - Math.floor(s.now);
+      left = diff > 0 ? `${fg(c.VL_FG_DIM)}↺${fmtDuration(diff * 1000, diff < 3600)} ` : `${fg(c.VL_FG_DIM)}cold `;
+    }
+    return { bg: c.VL_BG_CACHE || c.VL_BG_CTX, txt: `${fg(pctFg(100 - v, c))} ${c.VL_CACHE_GLYPH} ${v}% ${left}` };
+  },
+  // statusline.sh seg_toks: the value in OK, the unit in DIM, on the ctx ground. pi
+  // streams every response, so the rate is always the measured decode rate (no "≥").
+  toks(c, s) {
+    if (s.toks === undefined || !Number.isFinite(s.toks) || s.toks <= 0) return;
+    const g = c.VL_TOKS_GLYPH ? `${c.VL_TOKS_GLYPH} ` : "";
+    return { bg: c.VL_BG_TOKS || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${fmtTok(Math.round(s.toks))} ${fg(c.VL_FG_DIM)}tok/s ` };
+  },
   effort(c, s) {
     if (!s.effort || s.effort === "off") return;
     return { bg: c.VL_BG_EFFORT, txt: `${fg(c.VL_FG_TEXT)} ψ ${s.effort === "medium" ? "med" : clean(s.effort)} ` };
@@ -208,7 +237,7 @@ const SEGS: Record<string, SegFn> = {
     return { bg: c.VL_BG_PYTHON || c.VL_BG_MODEL, txt: `${fg(c.VL_FG_TEXT)} ${c.VL_PY_GLYPH} ${clean(s.python)} ` };
   },
 };
-// ponytail: segments with no pi data (cache, toks, ttft, burn, fable, relay, subagents,
+// ponytail: segments with no pi data (ttft, burn, fable, relay, subagents,
 // style, lines, stash) are skipped like any unknown name; add one when pi exposes its data.
 
 export const words = (list: string) => list.split(/\s+/).filter(Boolean);

@@ -45,6 +45,12 @@ export default function coralline(pi: ExtensionAPI) {
   let ticker: ReturnType<typeof setInterval> | undefined;
   let gitBusy = false, gitAgain = false;
   let startMs = 0;
+  // cache: when the provider last touched the prompt cache (a response or a warming
+  // refresh), epoch ms. toks: first streamed delta of the response in flight, and the
+  // last measured rate.
+  let cacheTouched = 0;
+  let firstDelta = 0;
+  let toks: number | undefined;
   let provider: string | undefined;
   // render.ts works in "/" paths; native Windows hands over C:\Users\... (and often no HOME).
   const slash = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
@@ -97,6 +103,24 @@ export default function coralline(pi: ExtensionAPI) {
     }
     st.tok = t;
     st.cost = cost;
+    // Hit ratio over the session's real responses (warming refreshes are left out), as
+    // Claude Code's prompt_cache.hit_ratio: cacheRead / (cacheRead + cacheWrite + input).
+    let cr = 0, all = 0;
+    for (const e of ctx.sessionManager.getEntries() as any[]) {
+      const u = e.type === "message" && e.message?.role === "assistant" ? e.message.usage : undefined;
+      if (!u) continue;
+      cr += u.cacheRead || 0;
+      all += (u.cacheRead || 0) + (u.cacheWrite || 0) + (u.input || 0);
+      // A stored response carries its request start; message_end below records the real
+      // end live, so only a resumed session counts down from a few seconds early.
+      if (typeof e.message.timestamp === "number") cacheTouched = Math.max(cacheTouched, e.message.timestamp);
+    }
+    st.cacheHit = all > 0 ? (cr / all) * 100 : undefined;
+    // Lifetime of the tier pi requests (PI_CACHE_RETENTION=long selects the long one);
+    // unknown for models that declare none.
+    const life = ctx.model?.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
+    st.cacheExp = typeof life === "number" && cacheTouched ? cacheTouched / 1000 + life : undefined;
+    st.toks = toks;
     const segs = listed();
     st.node = segs.includes("node") ? pinFile(ctx.cwd, [".nvmrc", ".node-version"])?.replace(/^v/, "") : undefined;
     st.python = segs.includes("python")
@@ -159,6 +183,25 @@ export default function coralline(pi: ExtensionAPI) {
     refresh(ctx);
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
+  });
+  // Decode rate: first streamed delta to message_end, over the response's output tokens.
+  // Streaming handlers stay O(1): they only stamp times.
+  on("message_start", () => { firstDelta = 0; });
+  pi.on("message_update", async (e) => {
+    if (live && !firstDelta && e.message.role === "assistant" && e.assistantMessageEvent.type.endsWith("_delta")) firstDelta = Date.now();
+  });
+  pi.on("message_end", async (e, ctx) => {
+    if (!live || e.message.role !== "assistant") return;
+    const end = Date.now(), out = (e.message as any).usage?.output;
+    if (firstDelta && typeof out === "number" && out > 0 && end - firstDelta >= 2) toks = (out * 1000) / (end - firstDelta);
+    firstDelta = 0;
+    cacheTouched = Math.max(cacheTouched, end);
+    refresh(ctx);
+  });
+  // A warming refresh keeps the cache alive. ponytail: pi's own decision is read here;
+  // a later extension that overrides it to "stop" is not seen.
+  pi.on("cache_warming_decision", async (e, ctx) => {
+    if (live && e.action === "warm") { cacheTouched = Date.now(); refresh(ctx); }
   });
   pi.on("session_shutdown", async () => { quota.dispose(); if (ticker) clearInterval(ticker); });
 }

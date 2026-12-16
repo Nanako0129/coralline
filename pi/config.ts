@@ -72,6 +72,7 @@ export const DEFAULTS: Conf = {
   VL_BG_TTFT: "",
   VL_BG_SUBAGENTS: "",
   VL_CACHE_GLYPH: "⛁",
+  VL_TOKS_GLYPH: "\u{F0E4}",
   VL_NODE_GLYPH: "\u{E718}",
   VL_PY_GLYPH: "\u{E73C}",
   VL_FG_TEXT: "231",
@@ -109,6 +110,7 @@ export function resolveConf(sourced: Conf): Conf {
     c.VL_CAP_L = c.VL_CAP_R = c.VL_SEP = "";
     c.VL_BAR_FILL = "#"; c.VL_BAR_EMPTY = "-";
     c.VL_NODE_GLYPH = "node"; c.VL_PY_GLYPH = "py";
+    c.VL_TOKS_GLYPH = "";   // the pill already says tok/s
   }
   if (c.VL_STYLE === "classic") {
     c.VL_STYLE = "lean";

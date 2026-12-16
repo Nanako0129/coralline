@@ -155,8 +155,9 @@ const SEGS = "dir model effort ctx limit5h limit7d cost duration";
 const now = Math.floor(Date.now() / 1000);
 const five = now + 3 * 3600 + 30, seven = now + 2 * 86400 + 5 * 3600 + 30;
 
-function bashRows(conf: string, cwd: string, home: string, columns?: number, cost = 1.2345): string[] {
+function bashRows(conf: string, cwd: string, home: string, columns?: number, cost = 1.2345, extra: object = {}): string[] {
   const payload = {
+    ...extra,
     session_id: "golden", cwd, workspace: { current_dir: cwd },
     model: { display_name: "Claude Fable 5" }, effort: { level: "medium" },
     context_window: { used_percentage: 62.5, total_input_tokens: 1234567, total_output_tokens: 45678,
@@ -244,4 +245,41 @@ test("golden parity: head rows, cost ties, extended defaults, tight wraps", asyn
     if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// cache: statusline.sh reads prompt_cache.hit_ratio (0..1) and expires_at; pi computes
+// the same two numbers. Same theme, same values, same row.
+test("golden parity: cache countdown, long countdown and cold", async () => {
+  const home = mkdtempSync(join(tmpdir(), "coralline-pi-"));
+  const saved = process.env.CORALLINE_CONFIG;
+  try {
+    for (const theme of ["claude-coral.conf", "nord.conf"]) for (const ascii of ["0", "1"]) {
+      const conf = join(home, `cache-${theme}-${ascii}`);
+      writeFileSync(conf, `. "${join(REPO, "themes", theme)}"\nVL_SEGMENTS="cache"\nVL_ASCII=${ascii}\n`);
+      process.env.CORALLINE_CONFIG = conf;
+      const c = await loadConf();
+      for (const [hit, ahead] of [[0.9812, 125], [0.42, 4000], [0.3, -5], [0.1, 59]] as const) {
+        // statusline.sh reads its own clock: allow the second it may tick over between the two.
+        const t = Math.floor(Date.now() / 1000), exp = t + ahead;
+        const bash = bashRows(conf, home, home, 0, 1.2345, { prompt_cache: { hit_ratio: hit, expires_at: exp } });
+        const ts = [t, t + 1, t + 2].map((n) => render(c, { now: n, width: 0, home, cwd: home, cacheHit: hit * 100, cacheExp: exp }));
+        assert.ok(ts.some((r) => JSON.stringify(r) === JSON.stringify(bash)), `${theme} ${ascii} ${hit} ${ahead}: ${JSON.stringify(bash)} vs ${JSON.stringify(ts[0])}`);
+      }
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("cache without a known lifetime draws no countdown or cold; toks matches seg_toks", () => {
+  const c = resolveConf({ VL_SEGMENTS: "cache toks" });
+  const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h", cacheHit: 75.4, toks: 1234.4 });
+  const plain = row.replace(/\x1b\[[0-9;]*m/g, "");
+  assert.match(plain, / ⛁ 75% (?!cold|↺)/);
+  // seg_toks: value in VL_FG_OK, the unit in VL_FG_DIM, glyph + space, fmt_tok of the rate.
+  assert.ok(row.includes(`\x1b[38;5;114m \u{F0E4} 1.2k \x1b[38;5;245mtok/s `));
+  const a = resolveConf({ VL_SEGMENTS: "toks", VL_ASCII: "1" });
+  assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 87.6 })[0].includes(`\x1b[38;5;114m 88 \x1b[38;5;245mtok/s `));
+  assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);   // no data: both hide
 });
