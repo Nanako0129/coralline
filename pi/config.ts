@@ -192,9 +192,9 @@ async function readable(file: string, e: Env): Promise<boolean> {
 
 // Never rejects. Quota stays on only when the config is missing, or present, readable
 // and parsing, and the dump came back whole. No bash, a timeout, an unreadable,
-// unparsable or unreachable config, or a dump without VL_PI_QUOTA (always assigned
-// before the config runs) give whatever look bash could source with VL_PI_QUOTA=0:
-// an unread opt-out must not turn into credentialed requests.
+// unparsable or unreachable config (not sourced: default look), or a dump without
+// VL_PI_QUOTA (always assigned before the config runs) give VL_PI_QUOTA=0: an unread
+// opt-out must not turn into credentialed requests.
 export async function loadConf(): Promise<Conf> {
   const e: Env = { ...process.env };
   delete e.BASH_ENV;   // nothing but the config itself runs before the dump
