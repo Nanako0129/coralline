@@ -73,15 +73,27 @@ test("config normalization mirrors statusline.sh", () => {
   assert.deepEqual([c.VL_WARN_PCT, c.VL_HOT_PCT], ["50", "75"]);
 });
 
-test("a config bash cannot read turns quota off", async () => {
-  const saved = process.env.PATH;
-  process.env.PATH = "/nonexistent";   // no bash: execFile fails
-  try {
+test("a config that cannot be read turns quota off; a missing one keeps the default", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "coralline-pi-conf-"));
+  const saved = { PATH: process.env.PATH, CONF: process.env.CORALLINE_CONFIG };
+  const quota = async (body?: string, mode?: number) => {
+    const f = join(dir, `c${Math.random()}.conf`);
+    if (body !== undefined) writeFileSync(f, body, { mode: mode ?? 0o644 });
+    process.env.CORALLINE_CONFIG = f;
     const c = await loadConf();
-    assert.equal(c.VL_PI_QUOTA, "0");
-    assert.equal(c.VL_STYLE, "pill");
-  } finally { process.env.PATH = saved; }
-  assert.equal((await loadConf()).VL_PI_QUOTA, "1");   // readable (no file): default on
+    return [c.VL_PI_QUOTA, c.VL_STYLE];
+  };
+  try {
+    assert.deepEqual(await quota(), ["1", "pill"]);                                   // no file
+    assert.deepEqual(await quota('VL_STYLE="lean"\n[ -n "" ] && true\n'), ["1", "lean"]);   // last command returns 1: fine
+    assert.deepEqual(await quota('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n'), ["0", "lean"]);  // syntax error before the opt-out
+    if (process.getuid?.() !== 0) assert.deepEqual(await quota('VL_PI_QUOTA=1\n', 0o000), ["0", "pill"]);  // unreadable
+    process.env.PATH = "/nonexistent";   // no bash at all
+    assert.deepEqual(await quota(), ["0", "pill"]);
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.CONF === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved.CONF;
+  }
 });
 
 test("unknown segments and missing data render nothing", () => {

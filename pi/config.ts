@@ -128,7 +128,14 @@ const DUMP = `unset $(compgen -v VL_) 2>/dev/null
 ${Object.entries(DEFAULTS).map(([k, v]) => `${k}=${q(v)}`).join("\n")}
 CORALLINE_HOST=pi; export CORALLINE_HOST
 f="\${CORALLINE_CONFIG:-$HOME/.claude/coralline.conf}"
-[ -f "$f" ] && . "$f" </dev/null >/dev/null 2>&1
+if [ -e "$f" ]; then
+  # A config that exists but cannot be read, or does not parse, may hold the quota
+  # opt-out: keep whatever look it sets, force VL_PI_QUOTA=0. (Not the source's exit
+  # status: a valid config's last command may well return 1.)
+  { [ -r "$f" ] && "$BASH" -n "$f"; } >/dev/null 2>&1 || _cor_off=1
+  . "$f" </dev/null >/dev/null 2>&1
+  [ -z "\${_cor_off:-}" ] || VL_PI_QUOTA=0
+fi
 for v in $(compgen -v VL_); do printf '%s=%s\\0' "$v" "\${!v}"; done`;
 
 export function parseDump(out: string): Conf {
