@@ -49,10 +49,10 @@ export default function coralline(pi: ExtensionAPI) {
   let ticker: ReturnType<typeof setInterval> | undefined;
   let gitBusy = false, gitAgain = false;
   let startMs = 0;
-  // cache: when the provider last touched the prompt cache (a response or a warming
-  // refresh), epoch ms. toks: first streamed delta of the response in flight, and the
-  // last measured rate.
-  let cacheTouched = 0;
+  // cache: the end of the last live response that touched the prompt cache, epoch ms,
+  // keyed by provider/model (each model has its own cache). toks: first streamed delta
+  // of the response in flight, and the last measured rate.
+  let liveTouch = { key: "", t: 0 };
   // A "warm" decision only starts the warming request; pi persists a cache_warm usage
   // entry once it succeeds, with no extension event for it. Between the two, the ticker
   // re-reads the session (refresh) until that entry lands or 60 s pass.
@@ -120,7 +120,10 @@ export default function coralline(pi: ExtensionAPI) {
     st.cost = cost;
     // Hit ratio over the session's real responses (warming refreshes are left out), as
     // Claude Code's prompt_cache.hit_ratio: cacheRead / (cacheRead + cacheWrite + input).
-    let cr = 0, all = 0;
+    // The countdown follows the active model only: another model's responses and warms
+    // touched a different cache.
+    let cr = 0, all = 0, cacheTouched = 0;
+    const key = `${ctx.model?.provider}/${ctx.model?.id}`;
     for (const e of ctx.sessionManager.getEntries() as any[]) {
       const u = e.type === "message" && e.message?.role === "assistant" ? e.message.usage : undefined;
       if (!u) continue;
@@ -128,14 +131,21 @@ export default function coralline(pi: ExtensionAPI) {
       all += (u.cacheRead || 0) + (u.cacheWrite || 0) + (u.input || 0);
       // A stored response carries its request start; message_end below records the real
       // end live, so only a resumed session counts down from a few seconds early.
-      if (prompted(u) && typeof e.message.timestamp === "number") cacheTouched = Math.max(cacheTouched, e.message.timestamp);
+      if (prompted(u) && typeof e.message.timestamp === "number" && `${e.message.provider}/${e.message.model}` === key) {
+        cacheTouched = Math.max(cacheTouched, e.message.timestamp);
+      }
     }
+    if (liveTouch.key === key) cacheTouched = Math.max(cacheTouched, liveTouch.t);
+    // A cache_warm entry names the response model (possibly a dated variant of the id), but
+    // pi only warms the last request's cache: credit it to the response before it.
+    let lastKey = "";
     for (const e of ctx.sessionManager.getEntries() as any[]) {
+      if (e.type === "message" && e.message?.role === "assistant") lastKey = `${e.message.provider}/${e.message.model}`;
       if (e.type !== "usage" || e.kind !== "cache_warm") continue;
       const t = Date.parse(e.timestamp);
       if (!Number.isFinite(t)) continue;
-      cacheTouched = Math.max(cacheTouched, t);
       if (t >= warmSince) warmCtx = undefined;
+      if (lastKey === key) cacheTouched = Math.max(cacheTouched, t);
     }
     st.cacheHit = all > 0 ? (cr / all) * 100 : undefined;
     // Lifetime of the tier pi requests (PI_CACHE_RETENTION=long selects the long one);
@@ -240,7 +250,7 @@ export default function coralline(pi: ExtensionAPI) {
     toks = r?.toks; toksFloor = !!r?.floor;
     if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
-    if (prompted(usage)) cacheTouched = Math.max(cacheTouched, end);
+    if (prompted(usage)) liveTouch = { key: `${(e.message as any).provider}/${(e.message as any).model}`, t: end };
     refresh(ctx);
   });
   // A warming refresh keeps the cache alive once it succeeds (see warmCtx). ponytail: pi's

@@ -160,7 +160,9 @@ function limitPill(label: string, w: Window | undefined, bgc: string, c: Conf, n
 // respStart and mark the rate a floor (drawn with ≥). undefined = nothing measurable.
 export function decodeRate(out: unknown, reasoning: unknown, hidden: boolean, firstDelta: number, respStart: number, end: number): { toks: number; floor: boolean } | undefined {
   if (!firstDelta || typeof out !== "number" || !(out > 0) || end - firstDelta < 2) return;
-  if (!hidden || reasoning === 0) return { toks: (out * 1000) / (end - firstDelta), floor: false };
+  // pi's OpenAI-completions adapter reports reasoning 0 when the provider sends no count,
+  // so under hidden reasoning a 0 proves nothing and takes the whole-request floor.
+  if (!hidden) return { toks: (out * 1000) / (end - firstDelta), floor: false };
   if (typeof reasoning === "number" && reasoning > 0 && reasoning < out) return { toks: ((out - reasoning) * 1000) / (end - firstDelta), floor: false };
   if (respStart && end - respStart >= 2) return { toks: (out * 1000) / (end - respStart), floor: true };
 }

@@ -310,7 +310,8 @@ test("cache without a known lifetime draws no countdown or cold; toks matches se
 test("decodeRate: hidden reasoning never inflates tok/s", () => {
   // 1000 output tokens; request at 0, first delta at 700 (prefill 100 + 600 hidden reasoning), end at 1100.
   assert.deepEqual(decodeRate(1000, undefined, false, 700, 0, 1100), { toks: 2500, floor: false });   // reasoning streamed: delta opens decode
-  assert.deepEqual(decodeRate(1000, 0, true, 700, 0, 1100), { toks: 2500, floor: false });            // none reported: nothing hidden
+  assert.deepEqual(decodeRate(1000, 0, true, 700, 100, 1100), { toks: 1000, floor: true });           // 0 is pi's "not reported": floor
+  assert.deepEqual(decodeRate(1000, 0, false, 700, 100, 1100), { toks: 2500, floor: false });          // reasoning streamed: 0 is harmless
   assert.deepEqual(decodeRate(1000, 600, true, 700, 0, 1100), { toks: 1000, floor: false });          // breakdown: visible tokens only
   assert.deepEqual(decodeRate(1000, undefined, true, 700, 100, 1100), { toks: 1000, floor: true });     // no breakdown: whole request, ≥
   assert.deepEqual(decodeRate(1000, 1000, true, 700, 100, 1100), { toks: 1000, floor: true });          // reasoning == output: not usable
