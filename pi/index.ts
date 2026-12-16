@@ -34,7 +34,8 @@ function pinFile(dir: string, names: string[]): string | undefined {
 
 function runGit(cwd: string, args: string[]): Promise<string | undefined> {
   return new Promise((done) =>
-    execFile("git", ["-C", cwd, ...args], { timeout: 5000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
+    // core.fsmonitor=false: status never starts a hook program the repository's own config names.
+    execFile("git", ["-c", "core.fsmonitor=false", "-C", cwd, ...args], { timeout: 5000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
       (err, out) => done(err ? undefined : out)));
 }
 
@@ -134,7 +135,14 @@ export default function coralline(pi: ExtensionAPI) {
     });
   }
 
+  // Print/JSON modes have no footer: do nothing there (no config shell, no git, no quota).
+  let live = false;
+  const on = (ev: string, fn: (ctx: ExtensionContext) => void) =>
+    (pi.on as any)(ev, async (_e: unknown, ctx: ExtensionContext) => { if (live) fn(ctx); });
+
   pi.on("session_start", async (_e, ctx) => {
+    live = ctx.hasUI;
+    if (!live) return;
     conf = await loadConf();
     if (ticker) clearInterval(ticker);
     install(ctx);
@@ -142,12 +150,12 @@ export default function coralline(pi: ExtensionAPI) {
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
   });
-  pi.on("model_select", async (_e, ctx) => { refresh(ctx); quota.refresh(ctx, conf.VL_PI_QUOTA === "1"); });
-  pi.on("thinking_level_select", async (_e, ctx) => refresh(ctx));
-  pi.on("turn_end", async (_e, ctx) => refresh(ctx));
-  pi.on("session_compact", async (_e, ctx) => refresh(ctx));
-  pi.on("session_tree", async (_e, ctx) => refresh(ctx));
-  pi.on("agent_end", async (_e, ctx) => {
+  on("model_select", (ctx) => { refresh(ctx); quota.refresh(ctx, conf.VL_PI_QUOTA === "1"); });
+  on("thinking_level_select", refresh);
+  on("turn_end", refresh);
+  on("session_compact", refresh);
+  on("session_tree", refresh);
+  on("agent_end", (ctx) => {
     refresh(ctx);
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");

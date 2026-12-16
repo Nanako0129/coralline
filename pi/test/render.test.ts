@@ -73,6 +73,17 @@ test("config normalization mirrors statusline.sh", () => {
   assert.deepEqual([c.VL_WARN_PCT, c.VL_HOT_PCT], ["50", "75"]);
 });
 
+test("a config bash cannot read turns quota off", async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = "/nonexistent";   // no bash: execFile fails
+  try {
+    const c = await loadConf();
+    assert.equal(c.VL_PI_QUOTA, "0");
+    assert.equal(c.VL_STYLE, "pill");
+  } finally { process.env.PATH = saved; }
+  assert.equal((await loadConf()).VL_PI_QUOTA, "1");   // readable (no file): default on
+});
+
 test("unknown segments and missing data render nothing", () => {
   const c = resolveConf({ VL_SEGMENTS: "cache toks burn nope __proto__ constructor" });
   assert.deepEqual(render(c, { now: 0, width: 80, home: "/h", cwd: "/h/x" }), []);

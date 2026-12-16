@@ -140,11 +140,12 @@ export function parseDump(out: string): Conf {
   return c;
 }
 
-// Never rejects: no bash, a broken config or a timeout all fall back to defaults,
-// the same look statusline.sh has with no config file.
+// Never rejects: no bash, a broken config or a timeout fall back to the default look,
+// with quota OFF: a config that could not be read may hold VL_PI_QUOTA=0, and an
+// unread opt-out must not turn into credentialed requests.
 export function loadConf(): Promise<Conf> {
   return new Promise((done) => {
     execFile("bash", ["-c", DUMP], { timeout: 5000, maxBuffer: 1 << 20, env: { ...process.env, HOME: process.env.HOME ?? homedir() } },
-      (err, stdout) => done(resolveConf(err ? {} : parseDump(stdout))));
+      (err, stdout) => done(resolveConf(err ? { VL_PI_QUOTA: "0" } : parseDump(stdout))));
   });
 }
