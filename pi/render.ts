@@ -28,6 +28,7 @@ export interface State {
   cacheHit?: number;           // session prompt-cache hit ratio, 0..100
   cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
   toks?: number;               // output tokens per second of the last response (decode)
+  toksFloor?: boolean;         // toks includes prefill/hidden reasoning time: a lower bound (≥)
   ttft?: number;               // ms from the request leaving to its first streamed token
   balance?: number;            // API credit left in USD (pi quota adapters that report one)
 }
@@ -152,6 +153,18 @@ function limitPill(label: string, w: Window | undefined, bgc: string, c: Conf, n
   return { bg: bgc, txt: `${fg(pctFg(v, c))} ${w.label ?? label} ${makeBar(v, c)} ${v}% ${rst} ` };
 }
 
+// Decode rate of one response, in tok/s. output counts reasoning tokens. When the reasoning
+// streamed (or the model does not reason) the first delta opens the decode window. When it
+// ran hidden (an OpenAI-style or proxied stream) the first delta comes after it: subtract
+// the reasoning tokens if the provider reports them, else time the whole request from
+// respStart and mark the rate a floor (drawn with ≥). undefined = keep the previous rate.
+export function decodeRate(out: unknown, reasoning: unknown, hidden: boolean, firstDelta: number, respStart: number, end: number): { toks: number; floor: boolean } | undefined {
+  if (!firstDelta || typeof out !== "number" || !(out > 0) || end - firstDelta < 2) return;
+  if (!hidden || reasoning === 0) return { toks: (out * 1000) / (end - firstDelta), floor: false };
+  if (typeof reasoning === "number" && reasoning > 0 && reasoning < out) return { toks: ((out - reasoning) * 1000) / (end - firstDelta), floor: false };
+  if (respStart && end - respStart >= 2) return { toks: (out * 1000) / (end - respStart), floor: true };
+}
+
 const SEGS: Record<string, SegFn> = {
   dir(c, s) {
     if (!s.cwd) return;
@@ -184,13 +197,14 @@ const SEGS: Record<string, SegFn> = {
   limit5h: (c, s) => limitPill("5h", s.five, c.VL_BG_5H, c, s.now),
   limit7d: (c, s) => limitPill("7d", s.seven, c.VL_BG_7D, c, s.now),
   // pi only: prepaid API credit left for the active provider (BazaarLink). statusline.sh
-  // has no such segment and skips the name. Cost's ground and decimals; the text turns
-  // to the hot ink once the balance is spent.
+  // has no such segment and skips the name. Cost's ground, ink and decimals: a hot ink
+  // on the pastel cost pill was unreadable (morning-haze), so a negative value shows
+  // only its minus sign.
   balance(c, s) {
     const v = s.balance;
     if (v === undefined || !Number.isFinite(v)) return;
     const amt = `${v < 0 ? "-" : ""}$${fixedEven(Math.abs(v), +c.VL_COST_DECIMALS)}`;
-    return { bg: c.VL_BG_BALANCE || c.VL_BG_COST, txt: `${fg(v > 0 ? c.VL_FG_TEXT : c.VL_FG_HOT)} ${amt} left ` };
+    return { bg: c.VL_BG_BALANCE || c.VL_BG_COST, txt: `${fg(c.VL_FG_TEXT)} ${amt} left ` };
   },
   cost(c, s) {
     let v = s.cost;
@@ -243,7 +257,7 @@ const SEGS: Record<string, SegFn> = {
   toks(c, s) {
     if (s.toks === undefined || !Number.isFinite(s.toks) || s.toks <= 0) return;
     const g = c.VL_TOKS_GLYPH ? `${c.VL_TOKS_GLYPH} ` : "";
-    return { bg: c.VL_BG_TOKS || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${fmtTok(Math.round(s.toks))} ${fg(c.VL_FG_DIM)}tok/s ` };
+    return { bg: c.VL_BG_TOKS || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${s.toksFloor ? "≥" : ""}${fmtTok(Math.round(s.toks))} ${fg(c.VL_FG_DIM)}tok/s ` };
   },
   effort(c, s) {
     if (!s.effort || s.effort === "off") return;

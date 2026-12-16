@@ -14,7 +14,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { loadConf, resolveConf, type Conf } from "./config.ts";
 import { createQuota } from "./quota.ts";
-import { parseGitStatus, render, words, type State } from "./render.ts";
+import { decodeRate, parseGitStatus, render, words, type State } from "./render.ts";
 
 // Walk up from dir for the first non-empty pin file (statusline.sh runtime_node/_python).
 function pinFile(dir: string, names: string[]): string | undefined {
@@ -52,6 +52,9 @@ export default function coralline(pi: ExtensionAPI) {
   let firstDelta = 0;
   let toks: number | undefined;
   let reqStart = 0;
+  let respStart = 0;          // the request that produced the response in flight
+  let sawThinking = false;    // its reasoning streamed as thinking deltas
+  let toksFloor = false;      // toks is a lower bound (prefill-inclusive), drawn with ≥
   let ttft: number | undefined;
   let provider: string | undefined;
   const quotaOn = () => conf.VL_PI_QUOTA === "1";
@@ -124,6 +127,7 @@ export default function coralline(pi: ExtensionAPI) {
     const life = ctx.model?.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
     st.cacheExp = typeof life === "number" && cacheTouched ? cacheTouched / 1000 + life : undefined;
     st.toks = toks;
+    st.toksFloor = toksFloor;
     st.ttft = ttft;
     const segs = listed();
     st.node = segs.includes("node") ? pinFile(ctx.cwd, [".nvmrc", ".node-version"])?.replace(/^v/, "") : undefined;
@@ -195,18 +199,24 @@ export default function coralline(pi: ExtensionAPI) {
   // Streaming handlers stay O(1): they only stamp times.
   // TTFT: the provider request leaving (each retry restarts it) to the first delta.
   on("before_provider_request", () => { reqStart = Date.now(); });
-  on("message_start", () => { firstDelta = 0; });
+  on("message_start", () => { firstDelta = 0; sawThinking = false; });
   pi.on("message_update", async (e) => {
-    if (live && !firstDelta && e.message.role === "assistant" && e.assistantMessageEvent.type.endsWith("_delta")) {
+    if (!live || e.message.role !== "assistant") return;
+    const t = e.assistantMessageEvent.type;
+    if (t === "thinking_delta") sawThinking = true;
+    if (!firstDelta && t.endsWith("_delta")) {
       firstDelta = Date.now();
+      respStart = reqStart;
       if (reqStart && firstDelta >= reqStart) ttft = firstDelta - reqStart;
       reqStart = 0;
     }
   });
   pi.on("message_end", async (e, ctx) => {
     if (!live || e.message.role !== "assistant") return;
-    const end = Date.now(), out = (e.message as any).usage?.output;
-    if (firstDelta && typeof out === "number" && out > 0 && end - firstDelta >= 2) toks = (out * 1000) / (end - firstDelta);
+    const end = Date.now(), usage = (e.message as any).usage;
+    const hidden = !sawThinking && !!ctx.model?.reasoning && pi.getThinkingLevel() !== "off";
+    const r = decodeRate(usage?.output, usage?.reasoning, hidden, firstDelta, respStart, end);
+    if (r) { toks = r.toks; toksFloor = r.floor; }
     firstDelta = 0;
     cacheTouched = Math.max(cacheTouched, end);
     refresh(ctx);

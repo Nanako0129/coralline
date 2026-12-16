@@ -9,7 +9,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
-import { clean, fixedEven, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
+import { clean, decodeRate, fixedEven, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
 
 const REPO = resolve(import.meta.dirname, "../..");
 
@@ -283,11 +283,11 @@ test("ttft matches seg_ttft: tenths under 10 s, rounded whole seconds above, wor
   assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);
 });
 
-test("balance: credit left on cost's ground, hot once spent, hidden without data", () => {
+test("balance: credit left on cost's ground and ink, hidden without data", () => {
   const c = resolveConf({ VL_SEGMENTS: "balance" });
   const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h", balance: 87.655 });
   assert.ok(row.includes(`\x1b[48;2;212;125;145m\x1b[38;5;231m $87.66 left `));   // VL_BG_COST, VL_FG_TEXT
-  assert.ok(render(c, { now: 0, width: 0, home: "/h", cwd: "/h", balance: -1.2 })[0].includes(`\x1b[38;5;167m -$1.20 left `));
+  assert.ok(render(c, { now: 0, width: 0, home: "/h", cwd: "/h", balance: -1.2 })[0].includes(`\x1b[38;5;231m -$1.20 left `));
   assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);
   const own = resolveConf({ VL_SEGMENTS: "balance", VL_BG_BALANCE: "30", VL_COST_DECIMALS: "0" });
   assert.ok(render(own, { now: 0, width: 0, home: "/h", cwd: "/h", balance: 5 })[0].includes(`\x1b[48;5;30m\x1b[38;5;231m $5 left `));
@@ -303,4 +303,19 @@ test("cache without a known lifetime draws no countdown or cold; toks matches se
   const a = resolveConf({ VL_SEGMENTS: "toks", VL_ASCII: "1" });
   assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 87.6 })[0].includes(`\x1b[38;5;114m 88 \x1b[38;5;245mtok/s `));
   assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);   // no data: both hide
+  // A floor (hidden reasoning, no breakdown) carries seg_toks's ≥.
+  assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 416.4, toksFloor: true })[0].includes(`\x1b[38;5;114m ≥416 \x1b[38;5;245mtok/s `));
+});
+
+test("decodeRate: hidden reasoning never inflates tok/s", () => {
+  // 1000 output tokens; request at 0, first delta at 700 (prefill 100 + 600 hidden reasoning), end at 1100.
+  assert.deepEqual(decodeRate(1000, undefined, false, 700, 0, 1100), { toks: 2500, floor: false });   // reasoning streamed: delta opens decode
+  assert.deepEqual(decodeRate(1000, 0, true, 700, 0, 1100), { toks: 2500, floor: false });            // none reported: nothing hidden
+  assert.deepEqual(decodeRate(1000, 600, true, 700, 0, 1100), { toks: 1000, floor: false });          // breakdown: visible tokens only
+  assert.deepEqual(decodeRate(1000, undefined, true, 700, 100, 1100), { toks: 1000, floor: true });     // no breakdown: whole request, ≥
+  assert.deepEqual(decodeRate(1000, 1000, true, 700, 100, 1100), { toks: 1000, floor: true });          // reasoning == output: not usable
+  assert.equal(decodeRate(1000, undefined, true, 700, 0, 1100), undefined);                           // no request stamp: keep the last rate
+  assert.equal(decodeRate(0, undefined, false, 700, 0, 1100), undefined);
+  assert.equal(decodeRate(1000, undefined, false, 0, 0, 1100), undefined);
+  assert.equal(decodeRate(1000, undefined, false, 700, 0, 701), undefined);
 });

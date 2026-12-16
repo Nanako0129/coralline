@@ -192,16 +192,19 @@ const ADAPTERS = new Map<string, Adapter>([
   }],
   // BazaarLink (an OpenRouter-style gateway a user extension registers as "bazaarlink"):
   // documented at https://bazaarlink.ai/en/docs/api ("Credits"), Bearer sk-bl- key,
-  // { data: { total_credits, total_usage } } in USD. Left = credits - usage.
+  // { data: { total_credits, total_usage } } in USD. The reference page (account/get-credits)
+  // defines total_credits as "the current available balance" and total_usage as lifetime
+  // spend, so the balance is total_credits alone (credits - usage showed -$66.28 for $12.36).
+  // A negative balance (overdraft) is shown, not hidden.
   ["bazaarlink", {
     origin: "https://api.bazaarlink.ai",
     url: "https://api.bazaarlink.ai/v1/credits",
     headers: bearer,
     parse(b) {
       const d = obj(obj(b)?.data);
-      const credits = num(d?.total_credits), used = num(d?.total_usage);
-      if (credits === undefined || used === undefined || credits < 0 || used < 0 || credits > 1e9 || used > 1e9) return {};
-      return { balance: credits - used };
+      const credits = num(d?.total_credits);
+      if (credits === undefined || Math.abs(credits) > 1e9) return {};
+      return { balance: credits };
     },
   }],
   // Documented at https://opencode.ai/docs/go/ ("Usage"), unlike the other endpoints here.
