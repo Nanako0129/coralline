@@ -7,8 +7,9 @@
 // runs so a config can branch on it.
 
 import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 
 export type Conf = Record<string, string>;
 
@@ -125,12 +126,15 @@ export function resolveConf(sourced: Conf): Conf {
 // `VL_SEGMENTS="$VL_SEGMENTS duration"` extends the default list; inherited VL_*
 // environment values are cleared first for the same reason.
 //
-// Which file, whether it exists and whether it reads and parses are decided in Node
-// and a separate `bash -n`, so a config that cannot be read or parsed can never look
-// read. The dump bash only sources the path it is handed (CORALLINE_PI_CONF) and prints
-// VL_*. ponytail: the config is the user's own code and runs unrestricted in the dump,
-// so a config written to rewrite the dump itself (an EXIT trap, a printf function, a
-// record on a saved stdout fd) is out of scope, as it is for statusline.sh.
+// Which file and whether it exists are decided in Node. The config is read once, and
+// the dump bash sources a private copy of those bytes with one line appended,
+// VL__PI_END=1. bash parses as it runs, so a parse error anywhere (whatever shopt the
+// config did or did not run) stops the source before that line: the copy's last
+// record proves the whole file ran. A valid config whose last command returns 1 still
+// reaches it. ponytail: inside the config BASH_SOURCE names the copy, and a top-level
+// `return` that skips the rest also skips the proof (quota off); the config is the
+// user's own code, so one written to rewrite the dump itself is out of scope, as it is
+// for statusline.sh.
 const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 const DUMP = `unset $(compgen -v VL_) 2>/dev/null
 ${Object.entries(DEFAULTS).map(([k, v]) => `${k}=${q(v)}`).join("\n")}
@@ -138,6 +142,7 @@ CORALLINE_HOST=pi; export CORALLINE_HOST
 f="\${CORALLINE_PI_CONF:-}"
 [ -z "$f" ] || . "$f" </dev/null >/dev/null 2>&1
 for v in $(compgen -v VL_); do printf '%s=%s\\0' "$v" "\${!v}"; done`;
+const END = "VL__PI_END";
 
 export function parseDump(out: string): Conf {
   const c: Conf = {};
@@ -151,8 +156,8 @@ export function parseDump(out: string): Conf {
 type ConfState = "missing" | "present" | "unknown";
 type Env = Record<string, string | undefined>;
 
-// A path whose stat once hung past the bound: a dead mount keeps a libuv thread busy,
-// so it is not asked again in this process (the pool has 4 threads).
+// A path whose stat or read once hung past the bound: a dead mount keeps a libuv
+// thread busy, so it is not asked again in this process (the pool has 4 threads).
 const stuck = new Set<string>();
 
 function bounded<T>(p: Promise<T>, onTimeout: () => T): Promise<T> {
@@ -180,34 +185,34 @@ function run(args: string[], e: Env): Promise<string | undefined> {
     execFile("bash", args, { timeout: 5000, maxBuffer: 1 << 20, env: e }, (err, out) => done(err ? undefined : out)));
 }
 
-// Readable and parsing under the options the dump sources it with. `bash -n` runs no
-// shopt, so a config that turns on extglob itself (the one shopt that changes parsing)
-// is checked with it on; an extglob pattern without that shopt still fails here, as it
-// would when sourced, and turns quota off. ponytail: the shopt is found by a text match,
-// not by running the config. The exit status of sourcing is not used: a valid config's
-// last command may return 1. A read that hangs marks the path like a hung stat.
-async function readable(file: string, e: Env): Promise<boolean> {
-  const text = await bounded(readFile(file, "utf8").then((t) => t, () => undefined),
-    (): string | undefined => { stuck.add(file); return undefined; });
-  if (text === undefined) return false;
-  const ext = /^\s*shopt\s+-s\b[^#\n]*\bextglob\b/m.test(text) ? ["-O", "extglob"] : [];
-  return (await run([...ext, "-n", file], e)) !== undefined;
-}
-
-// Never rejects. Quota stays on only when the config is missing, or present, readable
-// and parsing, and the dump came back whole. No bash, a timeout, an unreadable,
-// unparsable or unreachable config (not sourced: default look), or a dump without
-// VL_PI_QUOTA (always assigned before the config runs) give VL_PI_QUOTA=0: an unread
-// opt-out must not turn into credentialed requests.
+// Never rejects. Quota stays on only when the config is missing, or was read and ran
+// to its end, and the dump came back whole. No bash, a timeout, an unreadable or
+// unreachable config (not sourced: default look), a config that stopped early (its
+// look up to that point is kept), or a dump without VL_PI_QUOTA (always assigned
+// before the config runs) give VL_PI_QUOTA=0: an unread opt-out must not turn into
+// credentialed requests.
 export async function loadConf(): Promise<Conf> {
   const e: Env = { ...process.env };
   delete e.BASH_ENV;   // nothing but the config itself runs before the dump
   delete e.ENV;
   const { file, state } = await locate(e);
-  const ok = state === "missing" || (state === "present" && (await readable(file, e)));
-  // A config that failed the checks is not sourced at all: default look, quota off.
-  const out = await run(["-c", DUMP], { ...e, CORALLINE_PI_CONF: state === "present" && ok ? file : "" });
-  const c = out === undefined ? {} : parseDump(out);
-  if (!ok || out === undefined || c.VL_PI_QUOTA === undefined) c.VL_PI_QUOTA = "0";
-  return resolveConf(c);
+  const bytes = state !== "present" ? undefined
+    : await bounded(readFile(file).then((b) => b, () => undefined), (): Buffer | undefined => { stuck.add(file); return undefined; });
+  let dir: string | undefined;
+  let copy = "";
+  if (bytes) {
+    dir = await mkdtemp(join(tmpdir(), "coralline-pi-"));   // 0700
+    copy = join(dir, "coralline.conf");
+    await writeFile(copy, Buffer.concat([bytes, Buffer.from(`\n${END}=1\n`)]), { mode: 0o600 });
+  }
+  try {
+    const out = await run(["-c", DUMP], { ...e, CORALLINE_PI_CONF: copy });
+    const c = out === undefined ? {} : parseDump(out);
+    const ranToEnd = c[END] === "1";
+    delete c[END];
+    if (state === "unknown" || (state === "present" && !ranToEnd) || out === undefined || c.VL_PI_QUOTA === undefined) c.VL_PI_QUOTA = "0";
+    return resolveConf(c);
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }

@@ -93,9 +93,12 @@ test("quota stays on only for a missing or fully read config", async () => {
     assert.deepEqual(await quota(join(file(""), "x.conf")), ["1", "pill"]);                            // ENOTDIR
     assert.deepEqual(await quota(file('VL_STYLE="lean"\n[ -n "" ] && true\n')), ["1", "lean"]);        // last command returns 1
     assert.deepEqual(await quota(file('VL_STYLE="lean"\nVL_PI_QUOTA=0\n')), ["0", "lean"]);            // the opt-out itself
-    assert.deepEqual(await quota(file('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n')), ["0", "pill"]);   // syntax error before it: not sourced
+    assert.deepEqual(await quota(file('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n')), ["0", "lean"]);   // syntax error before it: look so far kept
     // extglob without its own shopt stops the source before the opt-out: quota off.
     assert.deepEqual(await quota(file('case x in @(x|y)) VL_STYLE="lean";; esac\nVL_PI_QUOTA=0\n')), ["0", "pill"]);
+    // ...and so does a shopt that never runs (a false branch), however the text reads.
+    assert.deepEqual(await quota(file('if false; then shopt -s extglob; fi\ncase x in @(x|y)) VL_STYLE="lean";; esac\nVL_PI_QUOTA=0\n')), ["0", "pill"]);
+    assert.deepEqual(await quota(file('VL_STYLE="lean"\nreturn 0\nVL_PI_QUOTA=1\n')), ["0", "lean"]);  // stopped early: quota off
     // A config that enables extglob itself is read: its look and its own quota setting apply.
     assert.deepEqual(await quota(file('shopt -s extglob\ncase x in @(x|y)) VL_STYLE="lean";; esac\n')), ["1", "lean"]);
     assert.deepEqual(await quota(file('shopt -s nullglob extglob\ncase x in @(x|y)) VL_STYLE="lean";; esac\nVL_PI_QUOTA=0\n')), ["0", "lean"]);
@@ -191,6 +194,7 @@ test("golden parity with statusline.sh across themes and looks", async () => {
     }
   } finally {
     if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -227,5 +231,6 @@ test("golden parity: head rows, cost ties, extended defaults, tight wraps", asyn
     }
   } finally {
     if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
+    rmSync(home, { recursive: true, force: true });
   }
 });
