@@ -31,6 +31,20 @@ export interface State {
   toksFloor?: boolean;         // toks includes prefill/hidden reasoning time: a lower bound (≥)
   ttft?: number;               // ms from the request leaving to its first streamed token
   balance?: number;            // API credit left in USD (pi quota adapters that report one)
+  subagents?: number;          // subagents running now (pi-subagents' fleet)
+}
+
+// One subagent row's data, in statusline.sh's panel-task terms.
+export interface SubTask {
+  name?: string;               // agent
+  role?: string;
+  label?: string;              // what it was asked to do
+  status?: string;             // running | completed | failed | other
+  model?: string;              // display name
+  effort?: string;
+  tok?: number;                // tokens in its context window now
+  cws?: number;                // that window's size (0/undefined = unknown: bare count)
+  startMs?: number;            // epoch ms it started
 }
 
 const R = "\x1b[0m", BOLD = "\x1b[1m", NORM = "\x1b[22m";
@@ -288,6 +302,10 @@ const SEGS: Record<string, SegFn> = {
     const g = c.VL_TOKS_GLYPH ? `${c.VL_TOKS_GLYPH} ` : "";
     return { bg: c.VL_BG_TOKS || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${s.toksFloor ? "≥" : ""}${fmtTok(Math.round(s.toks))} ${fg(c.VL_FG_DIM)}tok/s ` };
   },
+  subagents(c, s) {   // statusline.sh seg_subagents
+    if (!s.subagents || !Number.isSafeInteger(s.subagents) || s.subagents < 0) return;
+    return { bg: c.VL_BG_SUBAGENTS || c.VL_BG_DURATION, txt: `${fg(c.VL_FG_TEXT)} ⇉ ${s.subagents} ` };
+  },
   effort(c, s) {
     if (!s.effort || s.effort === "off") return;
     return { bg: c.VL_BG_EFFORT, txt: `${fg(c.VL_FG_TEXT)} ψ ${s.effort === "medium" ? "med" : clean(s.effort)} ` };
@@ -369,6 +387,78 @@ export function render(c: Conf, s: State): string[] {
   }
   lines.push(renderRow(segs.slice(start), c));
   return lines;
+}
+
+// statusline.sh model_short: claude-opus-5-5[1m] / claude-opus-5-5-20261201 → Opus 5.5;
+// anything else unchanged.
+export function modelShort(id: string): string {
+  let s = id;
+  if (!s.startsWith("claude-")) return id;
+  s = s.slice(7);
+  if (s.endsWith("]") && s.includes("[")) s = s.slice(0, s.lastIndexOf("["));
+  s = s.replace(/-[0-9]{8}$/, "");
+  const fam = s.split("-")[0], ver = s.slice(fam.length).replace(/^-/, "");
+  if (!ver || !/^[0-9-]+$/.test(ver) || !fam || !/^[a-z]+$/.test(fam)) return id;
+  return fam[0].toUpperCase() + fam.slice(1) + " " + ver.replace(/-/g, ".");
+}
+
+// statusline.sh's subseg_* panel segments, one row per task.
+const SUBSEGS: Record<string, (c: Conf, t: SubTask, now: number) => Seg | undefined> = {
+  name(c, t) {
+    const name = clean(t.name ?? ""), role = clean(t.role ?? ""), detail = clean(t.label ?? "");
+    let identity = name || role;
+    if (name && role && name !== role) identity = `${name} (${role})`;
+    let label: string;
+    if (identity) {
+      label = identity;
+      if (detail && detail !== name && detail !== role) label += ` · ${detail}`;
+    } else label = detail;
+    if (!label) return;
+    const st = t.status ?? "";
+    const col = ["running", "in_progress", "active"].includes(st) ? c.VL_FG_SUB_TEXT || c.VL_FG_TEXT
+      : ["completed", "success", "done"].includes(st) ? c.VL_FG_SUB_OK || c.VL_FG_OK
+      : ["failed", "error", "cancelled"].includes(st) ? c.VL_FG_SUB_HOT || c.VL_FG_HOT
+      : c.VL_FG_SUB_DIM || c.VL_FG_DIM;
+    return { bg: c.VL_BG_SUB_NAME || c.VL_BG_DIR, txt: `${BOLD}${fg(col)} ${trunc(label, +c.VL_NAME_MAX)} ${NORM}` };
+  },
+  model(c, t) {
+    if (!t.model) return;
+    return { bg: c.VL_BG_SUB_MODEL || c.VL_BG_MODEL, txt: `${BOLD}${fg(c.VL_FG_TEXT)} ◆ ${clean(modelShort(t.model))} ${NORM}` };
+  },
+  effort(c, t) {
+    if (!t.effort) return;
+    return { bg: c.VL_BG_SUB_EFFORT || c.VL_BG_EFFORT, txt: `${fg(c.VL_FG_TEXT)} ψ ${t.effort === "medium" ? "med" : clean(t.effort)} ` };
+  },
+  ctx(c, t) {
+    if (t.tok === undefined || !Number.isSafeInteger(t.tok) || t.tok < 0) return;
+    const ground = c.VL_BG_SUB_CTX || c.VL_BG_CTX;
+    if (t.cws && Number.isSafeInteger(t.cws) && t.cws > 0) {
+      const ci = Math.min(100, Math.floor((t.tok * 100) / t.cws));
+      return { bg: ground, txt: `${fg(pctFg(ci, c))} ${c.VL_CTX_GLYPH} ${makeBar(ci, c)} ${ci}% ${fg(c.VL_FG_DIM)}${fmtTok(t.tok)} ` };
+    }
+    return { bg: ground, txt: `${fg(c.VL_FG_DIM)} ${c.VL_CTX_GLYPH} ${fmtTok(t.tok)} ` };
+  },
+  elapsed(c, t, now) {
+    if (t.startMs === undefined || !Number.isSafeInteger(t.startMs) || t.startMs < 0) return;
+    const diff = Math.floor(now) - Math.floor(t.startMs / 1000);
+    if (diff < 0) return;
+    return { bg: c.VL_BG_SUB_ELAPSED || c.VL_BG_DURATION, txt: `${fg(c.VL_FG_TEXT)} ⧖ ${fmtDuration(diff * 1000, true)} ` };
+  },
+};
+
+// statusline.sh --subagent: one row per task, VL_SUB_SEGMENTS in order; a task with no
+// segment to show draws no row. now: epoch seconds.
+export function renderSubRows(c: Conf, tasks: SubTask[], now: number): string[] {
+  const rows: string[] = [];
+  for (const t of tasks) {
+    const segs: Seg[] = [];
+    for (const name of words(c.VL_SUB_SEGMENTS)) {
+      const seg = Object.hasOwn(SUBSEGS, name) ? SUBSEGS[name](c, t, now) : undefined;
+      if (seg) segs.push(seg);
+    }
+    if (segs.length) rows.push(renderRow(segs, c));
+  }
+  return rows;
 }
 
 // statusline.sh read_git: one `git status --porcelain=v2 --branch`.

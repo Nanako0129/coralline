@@ -9,7 +9,8 @@ import { chmodSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
-import { clean, decodeRate, fixedEven, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
+import type { SubTask } from "../render.ts";
+import { clean, decodeRate, fixedEven, modelShort, renderSubRows, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
 
 const REPO = resolve(import.meta.dirname, "../..");
 
@@ -270,6 +271,66 @@ test("golden parity: cache countdown, long countdown and cold", async () => {
     if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// Subagent rows: statusline.sh --subagent takes Claude Code's {columns, tasks} panel
+// payload; renderSubRows gets the same tasks. Role and effort come from a transcript
+// there, so the unit test below covers them.
+function bashSubRows(conf: string, home: string, tasks: object[]): string[] {
+  const out = execFileSync("bash", [join(REPO, "statusline.sh"), "--subagent"], {
+    input: JSON.stringify({ columns: 120, tasks }), cwd: home,
+    env: { PATH: process.env.PATH, HOME: home, CORALLINE_CONFIG: conf, CORALLINE_NO_SAMPLE: "1" },
+  }).toString();
+  return out.split("\n").filter(Boolean).map((l) => JSON.parse(l).content);
+}
+
+test("golden parity: subagent rows across themes, looks and palette overrides", async () => {
+  const home = mkdtempSync(join(tmpdir(), "coralline-pi-"));
+  const saved = process.env.CORALLINE_CONFIG;
+  const t0 = Date.now();
+  // [panel task, the same task as pi hands it over]
+  const tasks: [object, SubTask][] = [
+    [{ id: "a", name: "worker", label: "theme lane", type: "local_agent", status: "running", startTime: t0 - 153_000, model: "claude-opus-5-5[1m]", contextWindowSize: 200000, tokenCount: 40123 },
+     { name: "worker", label: "theme lane", status: "running", startMs: t0 - 153_000, model: "claude-opus-5-5[1m]", cws: 200000, tok: 40123 }],
+    [{ id: "b", name: "reviewer", label: "reviewer", status: "completed", startTime: t0 - 3_725_000, model: "DeepSeek V4.1 Flash", contextWindowSize: 100000, tokenCount: 91600 },
+     { name: "reviewer", label: "reviewer", status: "completed", startMs: t0 - 3_725_000, model: "DeepSeek V4.1 Flash", cws: 100000, tok: 91600 }],
+    [{ id: "c", label: "a very long task description that the name cap cuts", status: "failed", startTime: t0 - 9_000, tokenCount: 512 },
+     { label: "a very long task description that the name cap cuts", status: "failed", startMs: t0 - 9_000, tok: 512 }],
+    [{ id: "d", name: "scout", status: "queued", model: "claude-fable-5-20261201", contextWindowSize: 1000000, tokenCount: 640000 },
+     { name: "scout", status: "queued", model: "claude-fable-5-20261201", cws: 1000000, tok: 640000 }],
+  ];
+  const looks = ['VL_STYLE="pill"', 'VL_STYLE="lean"', 'VL_STYLE="lean"\nVL_LEAN_BG="236"', 'VL_STYLE="classic"', "VL_ASCII=1",
+    'VL_FG_OK="0,0,0"', 'VL_BG_SUB_NAME=""', 'VL_BG_SUB_NAME="30"\nVL_FG_SUB_TEXT="226"', 'VL_LEAN_FG="250"\nVL_STYLE="lean"\nVL_LEAN_BG="236"', 'VL_LEAN_FG="250"',
+    'VL_NAME_MAX=12\nVL_SUB_SEGMENTS="elapsed name ctx"', 'VL_BG_SUB_MODEL="94"\nVL_BG_SUB_CTX="17"\nVL_BG_SUB_ELAPSED="52"'];
+  try {
+    // "" = no theme: the built-in palette and claude-coral's stock candidates.
+    for (const theme of ["", ...readdirSync(join(REPO, "themes")).filter((f) => f.endsWith(".conf"))]) for (const look of looks) {
+      const conf = join(home, "sub.conf");
+      writeFileSync(conf, `${theme ? `. "${join(REPO, "themes", theme)}"` : ""}\n${look}\n`);
+      process.env.CORALLINE_CONFIG = conf;
+      const c = await loadConf();
+      const t = Math.floor(Date.now() / 1000);
+      const bash = bashSubRows(conf, home, tasks.map(([p]) => p));
+      const ts = [t, t + 1, t + 2].map((n) => renderSubRows(c, tasks.map(([, q]) => q), n));
+      assert.ok(ts.some((r) => JSON.stringify(r) === JSON.stringify(bash)), `${theme} ${look}:\n${JSON.stringify(bash)}\n${JSON.stringify(ts[0])}`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("subagent rows: role, effort, and the subagents count pill", () => {
+  const c = resolveConf({ VL_SUB_SEGMENTS: "name effort" });
+  const [row] = renderSubRows(c, [{ name: "worker", role: "figure lane", status: "running", effort: "medium" }], 0);
+  assert.ok(row.includes(" worker (figure lane) "), row);
+  assert.ok(row.includes(`\x1b[38;5;231m ψ med `), row);                       // subseg_effort, VL_BG_EFFORT ground
+  assert.deepEqual(renderSubRows(c, [{ status: "running" }], 0), []);           // nothing to show: no row
+  assert.equal(modelShort("claude-opus-5-5[1m]"), "Opus 5.5");
+  assert.equal(modelShort("DeepSeek V4.1 Flash"), "DeepSeek V4.1 Flash");
+  const p = resolveConf({ VL_SEGMENTS: "subagents" });
+  assert.ok(render(p, { now: 0, width: 0, home: "/h", cwd: "/h", subagents: 2 })[0].includes(`\x1b[48;5;60m\x1b[38;5;231m ⇉ 2 `));   // VL_BG_DURATION
+  assert.deepEqual(render(p, { now: 0, width: 0, home: "/h", cwd: "/h", subagents: 0 }), []);
 });
 
 test("ttft matches seg_ttft: tenths under 10 s, rounded whole seconds above, word in ASCII", () => {

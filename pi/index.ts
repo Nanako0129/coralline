@@ -7,6 +7,7 @@
 // the footer never forks or blocks a frame.
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -14,7 +15,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { loadConf, resolveConf, type Conf } from "./config.ts";
 import { createQuota } from "./quota.ts";
-import { decodeRate, parseGitStatus, render, words, type State } from "./render.ts";
+import { decodeRate, parseGitStatus, render, renderSubRows, words, type State, type SubTask } from "./render.ts";
 
 // Walk up from dir for the first non-empty pin file (statusline.sh runtime_node/_python).
 function pinFile(dir: string, names: string[]): string | undefined {
@@ -78,6 +79,98 @@ export default function coralline(pi: ExtensionAPI) {
   const quota = createQuota(() => requestRender());
   const listed = () => words([conf.VL_HEAD_SEGMENTS, conf.VL_SEGMENTS, conf.VL_SEGMENTS2, conf.VL_SEGMENTS3].join(" "));
 
+  // Subagents: pi-subagents' in-process RPC (docs/extension-api.md, "In-process event-bus
+  // RPC"). Its status reply carries data.fleet, the running children (foreground and
+  // background) with agent, model, effort, start and tokens. Read once per session and
+  // again when its events or the subagent tool report a change, at most one read per
+  // 250 ms and one in flight, as its docs ask; without pi-subagents nothing answers.
+  let subTasks: SubTask[] = [];
+  let subCtx: ExtensionContext | undefined;
+  let parentCost: number | undefined, childCost = 0;
+  const subOn = () => conf.VL_PI_SUB_ROWS === "1" || listed().includes("subagents");
+  // A fleet model is "provider/id" or a bare id, possibly with pi's ":<thinking level>"
+  // suffix (seen live: "bazaarlink/deepseek-v4.1-flash-1214:floor:high"). The registry
+  // gives its name (as the main model pill shows it) and its context window for the gauge.
+  function subModel(raw: string | undefined): { model?: string; cws?: number } {
+    if (!raw || !subCtx) return { model: raw };
+    const reg = subCtx.modelRegistry;
+    const look = (id: string) => {
+      const slash = id.indexOf("/");
+      return (slash > 0 ? reg.find(id.slice(0, slash), id.slice(slash + 1)) : undefined) ?? reg.getAll().find((x) => x.id === id);
+    };
+    const m = look(raw) ?? look(raw.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, ""));
+    return m ? { model: m.name.replace(/^Claude /, ""), cws: m.contextWindow } : { model: raw };
+  }
+  function applyFleet(f: any) {
+    const entries: any[] = Array.isArray(f?.entries) ? f.entries : [];
+    subTasks = entries.map((e) => ({
+      name: typeof e.agent === "string" ? e.agent : undefined,
+      role: typeof e.role === "string" ? e.role : undefined,
+      label: typeof e.goal === "string" ? e.goal : undefined,
+      status: "running",   // the fleet lists only active children
+      effort: typeof e.effort === "string" ? e.effort : undefined,
+      tok: e.tokens?.window,
+      startMs: e.startedAt,
+      ...subModel(typeof e.model === "string" ? e.model : undefined),
+    }));
+    st.subagents = Number.isSafeInteger(f?.totalActive) ? f.totalActive : subTasks.length;
+    requestRender();
+  }
+  // One RPC method, read at most once per 250 ms with one request in flight; a trigger
+  // during a read queues one more after it. No reply in 5 s (no pi-subagents) ends it.
+  function rpcReader(method: string, apply: (data: any) => void, wanted: () => boolean) {
+    let timer: ReturnType<typeof setTimeout> | undefined, busy = false, again = false;
+    const ask = () => {
+      busy = true;
+      const requestId = randomUUID();
+      let finished = false, off: (() => void) | void;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(limit);
+        if (typeof off === "function") off();
+        busy = false;
+        if (again) { again = false; read(); }
+      };
+      const limit = setTimeout(finish, 5000);
+      limit.unref?.();
+      off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, (reply: any) => {
+        if (reply?.success) apply(reply.data);
+        finish();
+      });
+      pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method, params: {} });
+    };
+    const read = () => {
+      if (!live || !wanted()) return;
+      if (busy) { again = true; return; }
+      if (timer) return;
+      timer = setTimeout(() => { timer = undefined; ask(); }, 250);
+      timer.unref?.();
+    };
+    return read;
+  }
+  const readFleet = rpcReader("status", (d) => { if (d?.fleet?.version === 1) applyFleet(d.fleet); }, subOn);
+  // Children's spend for the cost pill: the cost method returns what /subagent-cost shows,
+  // built from persisted subagent results and async completions, so it is read on turn
+  // boundaries (agent_end, a subagent call ending, an async completion), not on a timer.
+  // ponytail: unresolvedAsyncChildren > 0 makes it a lower bound, not marked as one.
+  const readCost = rpcReader("cost", (d) => {
+    const v = d?.version === 1 ? d.childTotal?.cost : undefined;
+    childCost = typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+    if (parentCost !== undefined) st.cost = parentCost + childCost;
+    requestRender();
+  }, () => listed().includes("cost"));
+  for (const ev of ["subagents:rpc:v1:ready", "subagent:jobs-changed", "subagent:async-started", "subagent:async-complete",
+    "subagent:child-status", "subagent:process-terminal"]) pi.events.on(ev, () => readFleet());
+  for (const ev of ["subagents:rpc:v1:ready", "subagent:async-complete"]) pi.events.on(ev, () => readCost());
+  for (const ev of ["tool_execution_start", "tool_execution_update", "tool_execution_end"]) {
+    (pi.on as any)(ev, async (e: { toolName?: string }) => {
+      if (e.toolName !== "subagent") return;
+      readFleet();
+      if (ev === "tool_execution_end") readCost();
+    });
+  }
+
   async function refreshGit(cwd: string) {
     if (!cwd || !listed().some((s) => s === "git" || s === "project")) return;   // as read_git: only when drawn
     if (gitBusy) { gitAgain = true; return; }   // one git at a time; rerun once it finishes
@@ -121,7 +214,8 @@ export default function coralline(pi: ExtensionAPI) {
       cost += u.cost?.total || 0;
     }
     st.tok = t;
-    st.cost = cost;
+    parentCost = cost;
+    st.cost = cost + childCost;
     // Hit ratio over the session's real responses (warming refreshes are left out), as
     // Claude Code's prompt_cache.hit_ratio: cacheRead / (cacheRead + cacheWrite + input).
     // The countdown follows the active model only: another model's responses and warms
@@ -190,6 +284,7 @@ export default function coralline(pi: ExtensionAPI) {
           const now = Date.now();
           const q = quota.get(provider);   // in-memory; fetches happen in event handlers
           const lines = render(conf, { ...st, ...q, now: now / 1000, width, durationMs: startMs ? now - startMs : undefined });
+          if (conf.VL_PI_SUB_ROWS === "1") lines.push(...renderSubRows(conf, subTasks, now / 1000));
           // Other extensions' setStatus() texts, as pi's own footer shows them.
           const statuses = [...footerData.getExtensionStatuses().entries()]
             .sort(([a], [b]) => a.localeCompare(b))
@@ -213,6 +308,10 @@ export default function coralline(pi: ExtensionAPI) {
     live = ctx.hasUI;
     if (!live) return;
     conf = await loadConf();
+    subCtx = ctx;
+    subTasks = []; st.subagents = undefined; childCost = 0;
+    readFleet();
+    readCost();
     if (ticker) clearInterval(ticker);
     install(ctx);
     refresh(ctx);
@@ -226,6 +325,7 @@ export default function coralline(pi: ExtensionAPI) {
   on("session_tree", refresh);
   on("agent_end", (ctx) => {
     refresh(ctx);
+    readCost();
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
   });
