@@ -74,6 +74,11 @@ export const DEFAULTS: Conf = {
   VL_BG_SUBAGENTS: "",
   VL_CACHE_GLYPH: "⛁",
   VL_TOKS_GLYPH: "\u{F0E4}",
+  VL_TTFT_GLYPH: "\u{F251}",
+  VL_BG_TTFT: "",
+  // pi only: 1 = show the quota lookup's fixed failure code (gate, http_4xx, ...) on the
+  // status line under the bar, to see why a quota or balance pill is missing.
+  VL_PI_DEBUG: "0",
   VL_NODE_GLYPH: "\u{E718}",
   VL_PY_GLYPH: "\u{E73C}",
   VL_FG_TEXT: "231",
@@ -112,6 +117,7 @@ export function resolveConf(sourced: Conf): Conf {
     c.VL_BAR_FILL = "#"; c.VL_BAR_EMPTY = "-";
     c.VL_NODE_GLYPH = "node"; c.VL_PY_GLYPH = "py";
     c.VL_TOKS_GLYPH = "";   // the pill already says tok/s
+    c.VL_TTFT_GLYPH = "ttft";   // a bare "2.4s" would not say what it measures
   }
   if (c.VL_STYLE === "classic") {
     c.VL_STYLE = "lean";

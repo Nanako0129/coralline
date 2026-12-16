@@ -28,6 +28,7 @@ export interface State {
   cacheHit?: number;           // session prompt-cache hit ratio, 0..100
   cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
   toks?: number;               // output tokens per second of the last response (decode)
+  ttft?: number;               // ms from the request leaving to its first streamed token
   balance?: number;            // API credit left in USD (pi quota adapters that report one)
 }
 
@@ -229,6 +230,16 @@ const SEGS: Record<string, SegFn> = {
   },
   // statusline.sh seg_toks: the value in OK, the unit in DIM, on the ctx ground. pi
   // streams every response, so the rate is always the measured decode rate (no "≥").
+  // statusline.sh seg_ttft: tenths of a second under 10 s, whole seconds (rounded) above.
+  // pi times every response from the provider request to its first delta, where the
+  // bash renderer can only recover responses that open with thinking.
+  ttft(c, s) {
+    if (s.ttft === undefined || !Number.isFinite(s.ttft) || s.ttft < 0) return;
+    const g = c.VL_TTFT_GLYPH ? `${c.VL_TTFT_GLYPH} ` : "";
+    const t = Math.floor((s.ttft + 50) / 100);   // tenths
+    const v = t < 100 ? `${Math.floor(t / 10)}.${t % 10}${fg(c.VL_FG_DIM)}s` : `${fmtDuration(Math.floor((s.ttft + 500) / 1000) * 1000, true)}${fg(c.VL_FG_DIM)}`;
+    return { bg: c.VL_BG_TTFT || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${v} ` };
+  },
   toks(c, s) {
     if (s.toks === undefined || !Number.isFinite(s.toks) || s.toks <= 0) return;
     const g = c.VL_TOKS_GLYPH ? `${c.VL_TOKS_GLYPH} ` : "";
@@ -247,7 +258,7 @@ const SEGS: Record<string, SegFn> = {
     return { bg: c.VL_BG_PYTHON || c.VL_BG_MODEL, txt: `${fg(c.VL_FG_TEXT)} ${c.VL_PY_GLYPH} ${clean(s.python)} ` };
   },
 };
-// ponytail: segments with no pi data (ttft, burn, fable, relay, subagents,
+// ponytail: segments with no pi data (burn, fable, relay, subagents,
 // style, lines, stash) are skipped like any unknown name; add one when pi exposes its data.
 
 export const words = (list: string) => list.split(/\s+/).filter(Boolean);

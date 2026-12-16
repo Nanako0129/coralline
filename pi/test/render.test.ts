@@ -272,6 +272,17 @@ test("golden parity: cache countdown, long countdown and cold", async () => {
   }
 });
 
+test("ttft matches seg_ttft: tenths under 10 s, rounded whole seconds above, word in ASCII", () => {
+  const c = resolveConf({ VL_SEGMENTS: "ttft" });
+  const at = (ms: number, conf = c) => render(conf, { now: 0, width: 0, home: "/h", cwd: "/h", ttft: ms })[0];
+  assert.ok(at(2449).includes(`\x1b[38;5;114m \u{F251} 2.4\x1b[38;5;245ms `));
+  assert.ok(at(9949).includes(` 9.9\x1b[38;5;245ms `));
+  assert.ok(at(9950).includes(` 10s\x1b[38;5;245m `));          // seg_ttft: (ms+500)/1000*1000 with seconds
+  assert.ok(at(75_400).includes(` 1m15s\x1b[38;5;245m `));
+  assert.ok(at(1200, resolveConf({ VL_SEGMENTS: "ttft", VL_ASCII: "1" })).includes(` ttft 1.2\x1b[38;5;245ms `));
+  assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);
+});
+
 test("balance: credit left on cost's ground, hot once spent, hidden without data", () => {
   const c = resolveConf({ VL_SEGMENTS: "balance" });
   const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h", balance: 87.655 });

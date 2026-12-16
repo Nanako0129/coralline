@@ -51,7 +51,10 @@ export default function coralline(pi: ExtensionAPI) {
   let cacheTouched = 0;
   let firstDelta = 0;
   let toks: number | undefined;
+  let reqStart = 0;
+  let ttft: number | undefined;
   let provider: string | undefined;
+  const quotaOn = () => conf.VL_PI_QUOTA === "1";
   // render.ts works in "/" paths; native Windows hands over C:\Users\... (and often no HOME).
   const slash = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
   const st: Omit<State, "now" | "width"> = { home: slash(process.env.HOME || homedir()), cwd: "" };
@@ -121,6 +124,7 @@ export default function coralline(pi: ExtensionAPI) {
     const life = ctx.model?.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
     st.cacheExp = typeof life === "number" && cacheTouched ? cacheTouched / 1000 + life : undefined;
     st.toks = toks;
+    st.ttft = ttft;
     const segs = listed();
     st.node = segs.includes("node") ? pinFile(ctx.cwd, [".nvmrc", ".node-version"])?.replace(/^v/, "") : undefined;
     st.python = segs.includes("python")
@@ -152,6 +156,9 @@ export default function coralline(pi: ExtensionAPI) {
           const statuses = [...footerData.getExtensionStatuses().entries()]
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([, t]) => t.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim());
+          if (conf.VL_PI_DEBUG === "1") {   // why a quota/balance pill is missing: a fixed code, never provider text
+            statuses.push(`coralline quota ${provider ?? "-"}: ${(provider && quota.lastError(provider)) || "ok"}${quotaOn() ? "" : " (off)"}`);
+          }
           if (statuses.length) lines.push(statuses.join(" "));
           return lines.map((l) => truncateToWidth(l, width, ""));
         },
@@ -186,9 +193,15 @@ export default function coralline(pi: ExtensionAPI) {
   });
   // Decode rate: first streamed delta to message_end, over the response's output tokens.
   // Streaming handlers stay O(1): they only stamp times.
+  // TTFT: the provider request leaving (each retry restarts it) to the first delta.
+  on("before_provider_request", () => { reqStart = Date.now(); });
   on("message_start", () => { firstDelta = 0; });
   pi.on("message_update", async (e) => {
-    if (live && !firstDelta && e.message.role === "assistant" && e.assistantMessageEvent.type.endsWith("_delta")) firstDelta = Date.now();
+    if (live && !firstDelta && e.message.role === "assistant" && e.assistantMessageEvent.type.endsWith("_delta")) {
+      firstDelta = Date.now();
+      if (reqStart && firstDelta >= reqStart) ttft = firstDelta - reqStart;
+      reqStart = 0;
+    }
   });
   pi.on("message_end", async (e, ctx) => {
     if (!live || e.message.role !== "assistant") return;
