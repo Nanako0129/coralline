@@ -7,9 +7,8 @@
 // runs so a config can branch on it.
 
 import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
 
 export type Conf = Record<string, string>;
 
@@ -125,18 +124,20 @@ export function resolveConf(sourced: Conf): Conf {
 // The config runs with the defaults already assigned, as in statusline.sh, so
 // `VL_SEGMENTS="$VL_SEGMENTS duration"` extends the default list; inherited VL_*
 // environment values are cleared first for the same reason.
+//
+// Which file, and whether it exists, is decided once, in Node (loadConf); bash only
+// sources the path it is handed (CORALLINE_PI_CONF) and proves it read it with the
+// _CORALLINE_READ record: readable and parsing with `bash -n`. The source's own exit
+// status is not used, because a valid config's last command may return 1.
 const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 const DUMP = `unset $(compgen -v VL_) 2>/dev/null
 ${Object.entries(DEFAULTS).map(([k, v]) => `${k}=${q(v)}`).join("\n")}
 CORALLINE_HOST=pi; export CORALLINE_HOST
-f="\${CORALLINE_CONFIG:-$HOME/.claude/coralline.conf}"
-if [ -e "$f" ]; then
-  # A config that exists but cannot be read, or does not parse, may hold the quota
-  # opt-out: keep whatever look it sets, force VL_PI_QUOTA=0. (Not the source's exit
-  # status: a valid config's last command may well return 1.)
-  { [ -r "$f" ] && "$BASH" -n "$f"; } >/dev/null 2>&1 || _cor_off=1
+f="\${CORALLINE_PI_CONF:-}"
+if [ -n "$f" ]; then
+  { [ -r "$f" ] && "$BASH" -n "$f"; } >/dev/null 2>&1 && _cor_ok=1
   . "$f" </dev/null >/dev/null 2>&1
-  [ -z "\${_cor_off:-}" ] || VL_PI_QUOTA=0
+  [ -z "\${_cor_ok:-}" ] || printf '_CORALLINE_READ=1\\0'
 fi
 for v in $(compgen -v VL_); do printf '%s=%s\\0' "$v" "\${!v}"; done`;
 
@@ -149,22 +150,39 @@ export function parseDump(out: string): Conf {
   return c;
 }
 
-// Never rejects: no bash, a broken config or a timeout fall back to the default look,
-// with quota OFF: a config that could not be read may hold VL_PI_QUOTA=0, and an
-// unread opt-out must not turn into credentialed requests.
-export function loadConf(): Promise<Conf> {
-  const home = process.env.HOME ?? homedir();
-  // bash's [ -e ] cannot tell "no such file" from "a directory on the way is not
-  // searchable" (EACCES); only a genuinely missing config keeps quota on.
-  let hidden = false;
-  try { statSync(process.env.CORALLINE_CONFIG || join(home, ".claude", "coralline.conf")); }
-  catch (e) { hidden = (e as { code?: string }).code !== "ENOENT"; }
-  return new Promise((done) => {
-    execFile("bash", ["-c", DUMP], { timeout: 5000, maxBuffer: 1 << 20, env: { ...process.env, HOME: home } },
-      (err, stdout) => {
-        const c = err ? { VL_PI_QUOTA: "0" } : parseDump(stdout);
-        if (hidden) c.VL_PI_QUOTA = "0";
-        done(resolveConf(c));
-      });
-  });
+type ConfState = "missing" | "present" | "unknown";
+
+// The file statusline.sh would read: ${CORALLINE_CONFIG:-$HOME/.claude/coralline.conf}
+// (an empty HOME falls back to the OS home directory), and whether it is there.
+// ENOENT/ENOTDIR mean no config; any other error, or a lookup stuck for 5 s on a dead
+// mount, means one may exist that cannot be read.
+async function locate(): Promise<{ file: string; home: string; state: ConfState }> {
+  const home = process.env.HOME || homedir();
+  const file = process.env.CORALLINE_CONFIG || `${home}/.claude/coralline.conf`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const state = await Promise.race([
+    stat(file).then((): ConfState => "present",
+      (e: { code?: string }) => (e.code === "ENOENT" || e.code === "ENOTDIR" ? "missing" : "unknown")),
+    new Promise<ConfState>((r) => { timer = setTimeout(() => r("unknown"), 5000); }),
+  ]);
+  clearTimeout(timer);
+  return { file, home, state };
+}
+
+// Never rejects. Quota stays on only when the config is missing or was read; no bash,
+// a timeout, an unreadable, unparsable or unreachable config all give the default look
+// (or whatever bash could source) with VL_PI_QUOTA=0: an unread opt-out must not turn
+// into credentialed requests.
+export async function loadConf(): Promise<Conf> {
+  const { file, home, state } = await locate();
+  const out = await new Promise<string | undefined>((done) =>
+    execFile("bash", ["-c", DUMP], {
+      timeout: 5000, maxBuffer: 1 << 20,
+      env: { ...process.env, HOME: home, CORALLINE_PI_CONF: state === "present" ? file : "" },
+    }, (err, stdout) => done(err ? undefined : stdout)));
+  const c = out === undefined ? {} : parseDump(out);
+  const read = c._CORALLINE_READ === "1";
+  delete c._CORALLINE_READ;
+  if (out === undefined || state === "unknown" || (state === "present" && !read)) c.VL_PI_QUOTA = "0";
+  return resolveConf(c);
 }

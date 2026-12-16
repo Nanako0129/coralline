@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
@@ -73,34 +73,47 @@ test("config normalization mirrors statusline.sh", () => {
   assert.deepEqual([c.VL_WARN_PCT, c.VL_HOT_PCT], ["50", "75"]);
 });
 
-test("a config that cannot be read turns quota off; a missing one keeps the default", async () => {
+test("quota stays on only for a missing or fully read config", async () => {
   const dir = mkdtempSync(join(tmpdir(), "coralline-pi-conf-"));
-  const saved = { PATH: process.env.PATH, CONF: process.env.CORALLINE_CONFIG };
-  const quota = async (body?: string, mode?: number) => {
-    const f = join(dir, `c${Math.random()}.conf`);
-    if (body !== undefined) writeFileSync(f, body, { mode: mode ?? 0o644 });
-    process.env.CORALLINE_CONFIG = f;
+  const saved = { PATH: process.env.PATH, CONF: process.env.CORALLINE_CONFIG, HOME: process.env.HOME };
+  const locked: string[] = [];
+  const quota = async (conf: string | undefined, home = dir) => {
+    if (conf === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = conf;
+    process.env.HOME = home;
     const c = await loadConf();
     return [c.VL_PI_QUOTA, c.VL_STYLE];
   };
+  const file = (body: string, mode = 0o644) => {
+    const f = join(dir, `c${Math.random()}.conf`);
+    writeFileSync(f, body, { mode });
+    return f;
+  };
   try {
-    assert.deepEqual(await quota(), ["1", "pill"]);                                   // no file
-    assert.deepEqual(await quota('VL_STYLE="lean"\n[ -n "" ] && true\n'), ["1", "lean"]);   // last command returns 1: fine
-    assert.deepEqual(await quota('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n'), ["0", "lean"]);  // syntax error before the opt-out
+    assert.deepEqual(await quota(join(dir, "none.conf")), ["1", "pill"]);                              // ENOENT
+    assert.deepEqual(await quota(join(file(""), "x.conf")), ["1", "pill"]);                            // ENOTDIR
+    assert.deepEqual(await quota(file('VL_STYLE="lean"\n[ -n "" ] && true\n')), ["1", "lean"]);        // last command returns 1
+    assert.deepEqual(await quota(file('VL_STYLE="lean"\nVL_PI_QUOTA=0\n')), ["0", "lean"]);            // the opt-out itself
+    assert.deepEqual(await quota(file('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n')), ["0", "lean"]);   // syntax error before it
+    // Default path: $HOME/.claude/coralline.conf.
+    const h1 = join(dir, "h1"); mkdirSync(join(h1, ".claude"), { recursive: true });
+    writeFileSync(join(h1, ".claude", "coralline.conf"), 'VL_STYLE="lean"\n');
+    assert.deepEqual(await quota(undefined, h1), ["1", "lean"]);
+    assert.deepEqual(await quota(undefined, join(dir, "h-missing")), ["1", "pill"]);
     if (process.getuid?.() !== 0) {
-      assert.deepEqual(await quota('VL_PI_QUOTA=1\n', 0o000), ["0", "pill"]);  // unreadable
-      const locked = join(dir, "locked");   // a directory on the path is not searchable (EACCES, not ENOENT)
-      mkdirSync(locked);
-      writeFileSync(join(locked, "c.conf"), "VL_PI_QUOTA=0\n");
-      chmodSync(locked, 0o000);
-      process.env.CORALLINE_CONFIG = join(locked, "c.conf");
-      try { assert.equal((await loadConf()).VL_PI_QUOTA, "0"); } finally { chmodSync(locked, 0o700); }
+      assert.deepEqual(await quota(file("VL_PI_QUOTA=1\n", 0o000)), ["0", "pill"]);                   // unreadable
+      const h2 = join(dir, "h2"); mkdirSync(join(h2, ".claude"), { recursive: true });
+      writeFileSync(join(h2, ".claude", "coralline.conf"), "VL_PI_QUOTA=0\n");
+      chmodSync(join(h2, ".claude"), 0o000); locked.push(join(h2, ".claude"));
+      assert.deepEqual(await quota(undefined, h2), ["0", "pill"]);                                      // EACCES on the way
     }
     process.env.PATH = "/nonexistent";   // no bash at all
-    assert.deepEqual(await quota(), ["0", "pill"]);
+    assert.deepEqual(await quota(join(dir, "none.conf")), ["0", "pill"]);
   } finally {
     process.env.PATH = saved.PATH;
-    if (saved.CONF === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved.CONF;
+    for (const [k, v] of [["CORALLINE_CONFIG", saved.CONF], ["HOME", saved.HOME]] as const)
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    for (const d of locked) chmodSync(d, 0o700);
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
