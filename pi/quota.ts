@@ -42,8 +42,8 @@ const iso = (v: unknown): number | undefined => (typeof v === "string" && ISO.te
 const ratio = (used: number, cap: number) => Math.min(100, Math.max(0, (used / cap) * 100));
 
 function win(pct: number | undefined, reset: number | undefined, now: number): Window | undefined {
-  if (pct === undefined || !(pct >= 0 && pct <= 100)) return;
-  const w: Window = { pct };
+  if (pct === undefined || !(pct >= 0)) return;
+  const w: Window = { pct: Math.min(100, pct) };   // an overage reads as a full bar, not a vanished one
   if (reset !== undefined && reset >= MIN_RESET && reset <= now + MAX_RESET_AHEAD) w.resetsAt = Math.floor(reset);
   return w;
 }
@@ -288,7 +288,13 @@ export function createQuota(onUpdate: () => void, opts: QuotaOptions = {}) {
     get(provider: string | undefined): Windows {
       if (!enabled || provider === undefined) return {};
       const e = cache.get(provider);
-      return e && e.fp === fpNow.get(provider) ? e.w : {};
+      if (!e || e.fp !== fpNow.get(provider)) return {};
+      // A window whose reset has passed is no longer this percentage; hide it until the next fetch.
+      const t = clock() / 1000, live = (w?: Window) => (w && !(w.resetsAt !== undefined && w.resetsAt <= t) ? w : undefined);
+      const out: Windows = {}, five = live(e.w.five), seven = live(e.w.seven);
+      if (five) out.five = five;
+      if (seven) out.seven = seven;
+      return out;
     },
     // Fixed failure code for diagnostics/tests; never carries provider text.
     lastError(provider: string): Code | undefined {

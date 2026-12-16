@@ -255,13 +255,19 @@ test("http 4xx/5xx and bad JSON map to fixed codes and clear stale data", async 
 });
 
 // ── numbers ──
-test("numbers: strings, out-of-range pct and implausible resets are dropped", async () => {
+test("numbers: strings, negative pct and implausible resets are dropped; overage clamps to 100", async () => {
   const h = harness(() => json({ rate_limit: {
     primary_window: { used_percent: "42", limit_window_seconds: 18000, reset_at: NOW + 60 },
     secondary_window: { used_percent: 150, limit_window_seconds: 604800, reset_at: NOW + 60 } } }));
   h.q.refresh(fakeCtx("openai-codex", { token: CODEX_TOKEN }).ctx, true);
   await flush();
-  assert.deepEqual(h.q.get("openai-codex"), {});
+  assert.deepEqual(h.q.get("openai-codex"), { seven: { pct: 100, resetsAt: NOW + 60 } });   // "42" (a string) dropped
+
+  const hn = harness(() => json({ rate_limit: {
+    primary_window: { used_percent: -1, limit_window_seconds: 18000, reset_at: NOW + 60 } } }));
+  hn.q.refresh(fakeCtx("openai-codex", { token: CODEX_TOKEN }).ctx, true);
+  await flush();
+  assert.deepEqual(hn.q.get("openai-codex"), {});
 
   const h2 = harness(() => json({ data: { limits: [
     { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 10, nextResetTime: (NOW + 50 * 86400) * 1000 },
@@ -404,4 +410,15 @@ test("refresh never throws, even with a hostile ctx", () => {
   const h = harness();
   const bad: any = { get mode() { throw new Error(TOKEN); } };
   assert.doesNotThrow(() => h.q.refresh(bad, true));
+});
+
+test("a window whose reset has passed is hidden until the next fetch", async () => {
+  const h = harness(() => json({ rate_limit: {
+    primary_window: { used_percent: 95, limit_window_seconds: 18000, reset_at: NOW + 60 },
+    secondary_window: { used_percent: 30, limit_window_seconds: 604800, reset_at: NOW + 86400 } } }));
+  h.q.refresh(fakeCtx("openai-codex", { token: CODEX_TOKEN }).ctx, true);
+  await flush();
+  assert.equal(h.q.get("openai-codex").five?.pct, 95);
+  h.advance(61_000);
+  assert.deepEqual(h.q.get("openai-codex"), { seven: { pct: 30, resetsAt: NOW + 86400 } });
 });

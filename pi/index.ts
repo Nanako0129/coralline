@@ -8,7 +8,8 @@
 
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { loadConf, resolveConf, type Conf } from "./config.ts";
@@ -44,13 +45,15 @@ export default function coralline(pi: ExtensionAPI) {
   let gitBusy = false, gitAgain = false;
   let startMs = 0;
   let provider: string | undefined;
-  const st: Omit<State, "now" | "width"> = { home: process.env.HOME ?? "", cwd: "" };
+  // render.ts works in "/" paths; native Windows hands over C:\Users\... (and often no HOME).
+  const slash = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
+  const st: Omit<State, "now" | "width"> = { home: slash(process.env.HOME || homedir()), cwd: "" };
 
   const quota = createQuota(() => requestRender());
   const listed = () => words([conf.VL_HEAD_SEGMENTS, conf.VL_SEGMENTS, conf.VL_SEGMENTS2, conf.VL_SEGMENTS3].join(" "));
 
   async function refreshGit(cwd: string) {
-    if (!cwd) return;
+    if (!cwd || !listed().some((s) => s === "git" || s === "project")) return;   // as read_git: only when drawn
     if (gitBusy) { gitAgain = true; return; }   // one git at a time; rerun once it finishes
     gitBusy = true;
     try {
@@ -73,10 +76,12 @@ export default function coralline(pi: ExtensionAPI) {
 
   // Everything that scans the session or touches the disk happens here, not in render().
   function refresh(ctx: ExtensionContext) {
-    st.cwd = ctx.cwd;
+    st.cwd = slash(ctx.cwd);
     st.model = ctx.model?.name || ctx.model?.id;
     st.effort = ctx.model?.reasoning ? pi.getThinkingLevel() : undefined;
     st.ctxPct = ctx.getContextUsage()?.percent ?? null;
+    // ↑/↓ are session totals (pi's footer); cr/cw are the latest response's, like
+    // statusline.sh's context_window.current_usage.
     const t = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     let cost = 0;
     for (const e of ctx.sessionManager.getEntries() as any[]) {
@@ -86,7 +91,7 @@ export default function coralline(pi: ExtensionAPI) {
         : (e.type === "branch_summary" || e.type === "compaction") ? e.usage : undefined;
       if (!u) continue;
       t.input += u.input || 0; t.output += u.output || 0;
-      t.cacheRead += u.cacheRead || 0; t.cacheWrite += u.cacheWrite || 0;
+      if (e.type === "message" && e.message.role === "assistant") { t.cacheRead = u.cacheRead || 0; t.cacheWrite = u.cacheWrite || 0; }
       cost += u.cost?.total || 0;
     }
     st.tok = t;
@@ -94,7 +99,7 @@ export default function coralline(pi: ExtensionAPI) {
     const segs = listed();
     st.node = segs.includes("node") ? pinFile(ctx.cwd, [".nvmrc", ".node-version"])?.replace(/^v/, "") : undefined;
     st.python = segs.includes("python")
-      ? process.env.VIRTUAL_ENV?.split("/").pop()
+      ? (process.env.VIRTUAL_ENV && basename(process.env.VIRTUAL_ENV))
         || (process.env.CONDA_DEFAULT_ENV && process.env.CONDA_DEFAULT_ENV !== "base" ? process.env.CONDA_DEFAULT_ENV : undefined)
         || pinFile(ctx.cwd, [".python-version"])
       : undefined;
@@ -104,15 +109,12 @@ export default function coralline(pi: ExtensionAPI) {
 
   function install(ctx: ExtensionContext) {
     if (!ctx.hasUI) return;
-    const header = ctx.sessionManager.getHeader?.();
-    startMs = header?.timestamp ? Date.parse(header.timestamp) || Date.now() : Date.now();
+    startMs = Date.now();   // this run, not the session file's creation (a resume starts over)
     ctx.ui.setFooter((tui, _theme, footerData) => {
       requestRender = () => tui.requestRender();
       const unsub = footerData.onBranchChange(() => void refreshGit(st.cwd));
-      // Clock seconds and duration move without any pi event.
-      const segs = listed();
-      const tick = segs.includes("clock") && conf.VL_CLOCK !== "off" && conf.VL_CLOCK_SECONDS === "1" ? 1000 : 30000;
-      ticker = setInterval(requestRender, tick);
+      // Clock, duration and countdowns move without any pi event; render() is pure formatting.
+      ticker = setInterval(requestRender, 1000);
       ticker.unref?.();
       return {
         dispose() { unsub(); if (ticker) clearInterval(ticker); requestRender = () => {}; },

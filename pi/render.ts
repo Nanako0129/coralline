@@ -161,9 +161,10 @@ const SEGS: Record<string, SegFn> = {
     return { bg: c.VL_BG_MODEL, txt: `${BOLD}${fg(c.VL_FG_TEXT)} ◆ ${clean(s.model.replace(/^Claude /, ""))} ${NORM}` };
   },
   ctx(c, s) {
-    const known = typeof s.ctxPct === "number" && Number.isFinite(s.ctxPct);
-    if (!known && c.VL_CTX_ALWAYS_SHOW !== "1") return;
-    const ci = known ? round0(s.ctxPct as number) : 0;
+    // pi reports a number (0 for an empty window) or null for "unknown", e.g. right
+    // after compaction: unknown hides even under VL_CTX_ALWAYS_SHOW.
+    if (typeof s.ctxPct !== "number" || !Number.isFinite(s.ctxPct)) return;
+    const ci = round0(s.ctxPct);
     const t = s.tok ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     return { bg: c.VL_BG_CTX,
       txt: `${fg(pctFg(ci, c))} ${c.VL_CTX_GLYPH} ${makeBar(ci, c)} ${ci}% ${fg(c.VL_FG_DIM)}↑${fmtTok(t.input)} ↓${fmtTok(t.output)} cr:${fmtTok(t.cacheRead)} cw:${fmtTok(t.cacheWrite)} ` };
