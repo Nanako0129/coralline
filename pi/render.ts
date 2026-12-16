@@ -46,11 +46,22 @@ export function round0(x: number): number {
   return d > 0.5 ? f + 1 : d < 0.5 ? f : f % 2 === 0 ? f : f + 1;
 }
 
-// printf '%.Nf': toFixed rounds an exact binary tie (0.125 → 0.13) up, printf to even (0.12).
+// printf '%.Nf' (x >= 0): round the double's EXACT binary value half to even.
+// toFixed differs on exact ties (0.125 → "0.13", printf "0.12"); float guesses at
+// "is this a tie" misfire on near-ties (0.015), so work in BigInt on the bits.
 export function fixedEven(x: number, d: number): string {
-  const m = 10 ** d, f = Math.floor(x * m);
-  if (x * m - f === 0.5 && (f + 0.5) / m === x) return ((f % 2 === 0 ? f : f + 1) / m).toFixed(d);
-  return x.toFixed(d);
+  const v = new DataView(new ArrayBuffer(8));
+  v.setFloat64(0, x);
+  const bits = v.getBigUint64(0), e = Number((bits >> 52n) & 0x7ffn);
+  let mant = bits & 0xfffffffffffffn, exp = -1074;
+  if (e) { mant |= 1n << 52n; exp = e - 1075; }
+  let num = mant * 10n ** BigInt(d), den = 1n;     // x * 10^d = num / den, exactly
+  if (exp >= 0) num <<= BigInt(exp); else den <<= BigInt(-exp);
+  let q = num / den;
+  const r2 = (num % den) * 2n;
+  if (r2 > den || (r2 === den && q % 2n === 1n)) q++;
+  const s = q.toString().padStart(d + 1, "0");
+  return d ? `${s.slice(0, -d)}.${s.slice(-d)}` : s;
 }
 
 export function fmtTok(n: number): string {

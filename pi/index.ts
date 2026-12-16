@@ -58,8 +58,9 @@ export default function coralline(pi: ExtensionAPI) {
       const g = out === undefined ? undefined : parseGitStatus(out);
       let root: string | undefined;
       if (g && listed().includes("project")) {
-        const dir = (await runGit(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))?.trim()
-          || (await runGit(cwd, ["rev-parse", "--show-toplevel"]))?.trim();   // git < 2.31
+        const line = (o?: string) => o?.replace(/\n+$/, "");   // like $(...): keep other whitespace
+        const dir = line(await runGit(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))
+          || line(await runGit(cwd, ["rev-parse", "--show-toplevel"]));   // git < 2.31
         if (dir) root = dir.replace(/\/$/, "").replace(/\/\.git$/, "").split("/").pop();
       }
       st.git = g && { ...g, root };

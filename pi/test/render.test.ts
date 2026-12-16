@@ -31,6 +31,13 @@ test("formatters match the bash helpers", () => {
   assert.equal(fixedEven(2.5, 0), "2");
   assert.equal(fixedEven(3.5, 0), "4");
   assert.equal(fixedEven(1.2345, 2), "1.23");
+  // printf on the exact double: near-ties go by their true side, exact ties to even.
+  for (const [x, d] of [[0.015, 2], [731.555, 2], [0.0425, 3], [5e-9, 8], [123456789.00195312, 8], [999999999.0009765625, 9], [0, 2], [1e9, 0]] as const)
+    assert.equal(fixedEven(x, d), execFileSync("bash", ["-c", `LC_ALL=C printf '%.${d}f' ${x}`]).toString(), `${x} @${d}`);
+  for (let k = 5; k < 200000; k += 1000) {   // 200 x.xx5 values (none an exact tie)
+    const x = k / 1000;
+    assert.equal(fixedEven(x, 2), execFileSync("bash", ["-c", `LC_ALL=C printf '%.2f' ${x}`]).toString(), String(x));
+  }
   assert.equal(trunc("feature-branch-name", 9), "feat…name");
   assert.equal(textWidth("\x1b[1m中文ab\x1b[0m"), 6);
   assert.equal(clean("a\x1b[31mb\x07c\x9b"), "a[31mbc");
@@ -135,6 +142,10 @@ test("golden parity: head rows, cost ties, extended defaults, tight wraps", asyn
     { conf: 'VL_HEAD_SEGMENTS="dir"\nVL_SEGMENTS="project model"' },
     { conf: 'VL_SEGMENTS="cost"', cost: 0.125 },
     { conf: 'VL_SEGMENTS="cost"\nVL_COST_DECIMALS=0', cost: 2.5 },
+    { conf: 'VL_SEGMENTS="cost"', cost: 0.015 },
+    { conf: 'VL_SEGMENTS="cost"', cost: 731.555 },
+    { conf: 'VL_SEGMENTS="cost"\nVL_COST_DECIMALS=3', cost: 0.0425 },
+    { conf: 'VL_SEGMENTS="cost model"\nVL_BG_COST="$VL_BG_LINES"\nVL_BG_MODEL="$VL_BG_STYLE"' },
     { conf: 'VL_SEGMENTS="$VL_SEGMENTS duration"\nVL_CLOCK=off' },   // clock off: bash reads its own clock
     ...[40, 55, 64, 75, 88, 101].map((columns) => ({ conf: `VL_LAYOUT="auto"\nVL_SEGMENTS="${SEGS}"`, columns })),
   ];
