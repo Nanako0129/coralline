@@ -96,6 +96,9 @@ test("quota stays on only for a missing or fully read config", async () => {
     assert.deepEqual(await quota(file('VL_STYLE="lean"\nif then\nVL_PI_QUOTA=0\n')), ["0", "pill"]);   // syntax error before it: not sourced
     // extglob without its own shopt stops the source before the opt-out: quota off.
     assert.deepEqual(await quota(file('case x in @(x|y)) VL_STYLE="lean";; esac\nVL_PI_QUOTA=0\n')), ["0", "pill"]);
+    // A config that enables extglob itself is read: its look and its own quota setting apply.
+    assert.deepEqual(await quota(file('shopt -s extglob\ncase x in @(x|y)) VL_STYLE="lean";; esac\n')), ["1", "lean"]);
+    assert.deepEqual(await quota(file('shopt -s nullglob extglob\ncase x in @(x|y)) VL_STYLE="lean";; esac\nVL_PI_QUOTA=0\n')), ["0", "lean"]);
     assert.deepEqual(await quota(dir), ["1", "pill"]);                                                // a directory is no config ([ -f ])
     // A dump that lost VL_PI_QUOTA (here a config that broke compgen) counts as unread.
     assert.deepEqual(await quota(file('VL_PI_QUOTA=0\ncompgen() { :; }\n')), ["0", "pill"]);

@@ -7,8 +7,7 @@
 // runs so a config can branch on it.
 
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 
 export type Conf = Record<string, string>;
@@ -181,13 +180,18 @@ function run(args: string[], e: Env): Promise<string | undefined> {
     execFile("bash", args, { timeout: 5000, maxBuffer: 1 << 20, env: e }, (err, out) => done(err ? undefined : out)));
 }
 
-// Readable and parsing under the same options the dump sources it with (plain bash:
-// an extglob pattern without its own `shopt -s extglob` fails here, as it would there,
-// and turns quota off). The exit status of sourcing is not used: a valid config's last
-// command may return 1. A read that hangs marks the path like a hung stat.
+// Readable and parsing under the options the dump sources it with. `bash -n` runs no
+// shopt, so a config that turns on extglob itself (the one shopt that changes parsing)
+// is checked with it on; an extglob pattern without that shopt still fails here, as it
+// would when sourced, and turns quota off. ponytail: the shopt is found by a text match,
+// not by running the config. The exit status of sourcing is not used: a valid config's
+// last command may return 1. A read that hangs marks the path like a hung stat.
 async function readable(file: string, e: Env): Promise<boolean> {
-  if (!(await bounded(access(file, constants.R_OK).then(() => true, () => false), () => { stuck.add(file); return false; }))) return false;
-  return (await run(["-n", file], e)) !== undefined;
+  const text = await bounded(readFile(file, "utf8").then((t) => t, () => undefined),
+    (): string | undefined => { stuck.add(file); return undefined; });
+  if (text === undefined) return false;
+  const ext = /^\s*shopt\s+-s\b[^#\n]*\bextglob\b/m.test(text) ? ["-O", "extglob"] : [];
+  return (await run([...ext, "-n", file], e)) !== undefined;
 }
 
 // Never rejects. Quota stays on only when the config is missing, or present, readable
