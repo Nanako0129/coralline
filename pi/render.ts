@@ -166,18 +166,28 @@ export interface Stream {
   end: number;            // message_end
 }
 
+// A first delta that waited more than this many times the stream's own length marks a
+// response delivered in one flush rather than streamed as generated: BazaarLink's :floor
+// route sent 993 tokens within 1362 ms after a 10058 ms wait (729 tok/s), and its own
+// /v1/generation stats saw the same late first token, so nothing downstream can time the
+// decode. ponytail: a ratio, not a measurement; a long prefill before a short reply also
+// trips it and shows the floor. Raise it if honest streams read as floors.
+const FLUSH_RATIO = 4;
+
 // Decode rate of one response, in tok/s, or undefined when it cannot be timed (no stream,
 // or a single delta). Normally all output over the first delta to the end. Tool-call
 // arguments can be buffered and land in one burst (BazaarLink: 95 tokens within 1 ms, after
 // a 299 ms pause in which they were generated): after streamed text or thinking that pause
 // sits inside the window, but a response the burst opens has no window, so it takes the
-// floor. Under hidden reasoning the first delta comes after the reasoning: subtract a
-// reported count, and trust a 0 only from a model known to report counts (see
-// Stream.reasoning). The floor is the whole request from respStart, drawn with ≥.
+// floor, as does a flushed response (FLUSH_RATIO). Under hidden reasoning the first
+// delta comes after the reasoning: subtract a reported count, and trust a 0 only from a
+// model known to report counts (see Stream.reasoning). The floor is the whole request
+// from respStart, drawn with ≥.
 export function decodeRate(s: Stream): { toks: number; floor: boolean } | undefined {
   const out = s.out, r = s.reasoning, w = s.end - s.firstDelta;
   if (!s.firstDelta || typeof out !== "number" || !(out > 0) || s.deltas < 2) return;
-  if (w >= 2 && !s.toolOpened) {
+  const flushed = s.respStart > 0 && s.firstDelta - s.respStart > FLUSH_RATIO * w;
+  if (w >= 2 && !s.toolOpened && !flushed) {
     if (!s.hidden || (r === 0 && s.countsReasoning)) return { toks: (out * 1000) / w, floor: false };
     if (typeof r === "number" && r > 0 && r < out) return { toks: ((out - r) * 1000) / w, floor: false };
   }

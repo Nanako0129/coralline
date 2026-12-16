@@ -313,9 +313,13 @@ test("decodeRate: hidden reasoning and tool-call bursts never inflate tok/s", ()
   const rate = (o: Partial<typeof base>) => decodeRate({ ...base, ...o });
   assert.deepEqual(rate({}), { toks: 2500, floor: false });                                   // first delta to end, all output
   assert.deepEqual(rate({ reasoning: 0 }), { toks: 2500, floor: false });                     // reasoning streamed: 0 is harmless
-  // Measured live through BazaarLink: thinking streamed 9159-9905 ms, a 299 ms pause, then
-  // 95 tool-call tokens at 10204-10205 ms; the pause is the arguments' generation.
-  assert.deepEqual(rate({ out: 235, reasoning: 140, firstDelta: 9159, end: 10312 }), { toks: (235 * 1000) / 1153, floor: false });
+  // Measured live through BazaarLink: thinking streamed, a 299 ms pause, then 95 tool-call
+  // tokens within 1 ms; the pause is the arguments' generation (request at 0 here).
+  assert.deepEqual(rate({ out: 235, reasoning: 140, firstDelta: 1575, end: 2728, respStart: 1 }), { toks: (235 * 1000) / 1153, floor: false });
+  // A flush: 993 tokens within 1362 ms after a 10058 ms wait (729 tok/s live) is a floor.
+  assert.deepEqual(rate({ out: 993, firstDelta: 10058, end: 11420, respStart: 1 }), { toks: (993 * 1000) / 11419, floor: true });
+  // Right at the ratio the window still counts.
+  assert.deepEqual(rate({ firstDelta: 1700, end: 2100, respStart: 100 }), { toks: 2500, floor: false });
   // A response the tool-call burst opens has no window: whole-request floor.
   assert.deepEqual(rate({ toolOpened: true }), { toks: 1000, floor: true });
   // Hidden reasoning: subtract a reported count; 0 is pi's "not sent", so floor.
