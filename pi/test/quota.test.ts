@@ -20,6 +20,7 @@ const BASE: Record<string, string> = {
   "zai": "https://api.z.ai/api/coding/paas/v4",
   "zai-coding-cn": "https://open.bigmodel.cn/api/coding/paas/v4",
   "opencode-go": "https://opencode.ai/inference/go/openai/v1",
+  "google-ai-ultra": "https://generativelanguage.googleapis.com/v1beta",
 };
 
 type Auth = { ok: true; apiKey?: string; headers?: Record<string, string | null>; baseUrl?: string } | { ok: false; error: string };
@@ -439,4 +440,62 @@ test("a window whose reset has passed is hidden until the next fetch", async () 
   assert.equal(h.q.get("openai-codex").five?.pct, 95);
   h.advance(61_000);
   assert.deepEqual(h.q.get("openai-codex"), { seven: { pct: 30, resetsAt: NOW + 86400 } });
+});
+
+// ── google-ai-ultra: the token arrives as pi's own Authorization header ──
+const ULTRA_URL = "https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota";
+const ultra = (headers: Record<string, string | null>, extra: object = {}) =>
+  fakeCtx("google-ai-ultra", { auth: { ok: true, headers, ...extra } as any }).ctx;
+
+test("google-ai-ultra: account meter -> monthly window in the 7d slot, Bearer from pi's header", async () => {
+  const h = harness(() => json({ remainingPercentage: 64, resetTime: isoAt(NOW + 10 * 86400),
+    modelUsages: [{ modelId: "gemini-4-neon", usedPercentage: 93.7 }] }));
+  h.q.refresh(ultra({ Authorization: `Bearer ${TOKEN}` }), true);
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].url, ULTRA_URL);
+  assert.equal((h.calls[0].init.headers as Record<string, string>).Authorization, `Bearer ${TOKEN}`);
+  assert.equal(h.calls[0].init.redirect, "error");
+  assert.deepEqual(h.q.get("google-ai-ultra"), { seven: { pct: 36, resetsAt: NOW + 10 * 86400, label: "mo" } });
+});
+
+test("google-ai-ultra: proto3 zero, empty answer and bad numbers", async () => {
+  const cases: [unknown, unknown][] = [
+    [{ resetTime: isoAt(NOW + 86400) }, { seven: { pct: 100, resetsAt: NOW + 86400, label: "mo" } }],   // 0% left, field omitted
+    [{}, {}],                                                                                          // no data, not "used up"
+    [{ remainingPercentage: 150, resetTime: isoAt(NOW + 86400) }, {}],
+    [{ remainingPercentage: "40", resetTime: isoAt(NOW + 86400) }, {}],                               // no string coercion
+    [{ remainingPercentage: 100 }, { seven: { pct: 0, label: "mo" } }],
+  ];
+  for (const [body, want] of cases) {
+    const h = harness(() => json(body));
+    h.q.refresh(ultra({ Authorization: `Bearer ${TOKEN}` }), true);
+    await flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.q.get("google-ai-ultra"))), want, JSON.stringify(body));
+  }
+});
+
+test("google-ai-ultra: header token only as the single plain Bearer, never beside an apiKey", async () => {
+  const refused: [string, () => any][] = [
+    ["Basic scheme", () => ultra({ Authorization: "Basic abc" })],
+    ["two authorization headers", () => ultra({ Authorization: `Bearer ${TOKEN}`, authorization: `Bearer ${TOKEN}` })],
+    ["header injection", () => ultra({ Authorization: `Bearer ${TOKEN}\r\nX: y` })],
+    ["a space inside", () => ultra({ Authorization: `Bearer a b` })],
+    ["header removed (null)", () => ultra({ Authorization: null })],
+    ["apiKey beside the header", () => ultra({ Authorization: `Bearer ${TOKEN}` }, { apiKey: TOKEN })],
+    ["no credential", () => ultra({})],
+    ["custom base URL", () => { const c = ultra({ Authorization: `Bearer ${TOKEN}` }); c.model.baseUrl = "https://proxy.example/v1beta"; return c; }],
+  ];
+  for (const [name, mk] of refused) {
+    const h = harness(() => json({ remainingPercentage: 50 }));
+    h.q.refresh(mk(), true);
+    await flush();
+    assert.equal(h.calls.length, 0, name);
+    assert.deepEqual(h.q.get("google-ai-ultra"), {}, name);
+  }
+  // Every other provider still treats an Authorization header as an override.
+  const h = harness(() => json(FIX["kimi-coding"].body));
+  h.q.refresh(fakeCtx("kimi-coding", { auth: { ok: true, headers: { Authorization: `Bearer ${TOKEN}` } } }).ctx, true);
+  await flush();
+  assert.equal(h.calls.length, 0);
 });

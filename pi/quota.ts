@@ -20,6 +20,9 @@ interface Adapter {
   url: string;
   headers(token: string): Record<string, string> | undefined;   // undefined = refuse (gate)
   parse(body: unknown, now: number): Windows;                      // now: epoch seconds
+  // pi hands this provider's credential over as the request's own Authorization header
+  // (no apiKey). Only then is that header the token rather than an override.
+  bearerFromHeaders?: true;
 }
 
 const MIN_INTERVAL_MS = 60_000;     // at most one fetch per provider per minute
@@ -153,6 +156,26 @@ const ADAPTERS = new Map<string, Adapter>([
   }],
   ["zai", zai("https://api.z.ai")],
   ["zai-coding-cn", zai("https://open.bigmodel.cn")],
+  // Google AI Ultra plan (pi's toAuth: the access token as a plain Bearer header, no DPoP
+  // on model calls). Undocumented account-level meter, reported working on the same
+  // generative-language.peruserquota scope; the per-model form answers {}. One monthly
+  // pool shared by every model: it rides in the 7d slot labelled "mo".
+  // { remainingPercentage: 0..100, resetTime: RFC 3339, modelUsages: [...] }
+  ["google-ai-ultra", {
+    origin: "https://generativelanguage.googleapis.com",
+    url: "https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota",
+    headers: bearer,
+    bearerFromHeaders: true,
+    parse(b, now) {
+      const o = obj(b);
+      const reset = iso(o?.resetTime);
+      // proto3 drops a zero: a reset with no percentage means 0% left; {} means no data.
+      const rem = num(o?.remainingPercentage) ?? (reset !== undefined && o?.remainingPercentage === undefined ? 0 : undefined);
+      // ponytail: modelUsages is each model's share of what was used, not its own quota: not shown.
+      const w = rem === undefined || !(rem >= 0 && rem <= 100) ? undefined : win(100 - rem, reset, now);
+      return w ? { seven: { ...w, label: "mo" } } : {};
+    },
+  }],
   // Documented at https://opencode.ai/docs/go/ ("Usage"), unlike the other endpoints here.
   ["opencode-go", {
     origin: "https://opencode.ai",
@@ -222,10 +245,16 @@ export function createQuota(onUpdate: () => void, opts: QuotaOptions = {}) {
     let auth: Awaited<ReturnType<ExtensionContext["modelRegistry"]["getApiKeyAndHeaders"]>>;
     try { auth = await ctx.modelRegistry.getApiKeyAndHeaders(model); } catch { return fail(p, "gate"); }
     if (!current()) { next.delete(p); return; }   // model changed while resolving: nothing was sent
-    const token = auth.ok ? auth.apiKey : undefined;
+    const authz = Object.entries(auth.ok ? auth.headers ?? {} : {}).filter(([k]) => k.toLowerCase() === "authorization");
+    // An Authorization header is an override for every provider except one whose token
+    // arrives that way: then it must be the only such header, a plain Bearer token, and
+    // no apiKey besides.
+    const fromHeader = a.bearerFromHeaders && auth.ok && auth.apiKey === undefined && authz.length === 1
+      && typeof authz[0][1] === "string" ? /^Bearer ([A-Za-z0-9._~+/-]+=*)$/.exec(authz[0][1])?.[1] : undefined;
+    const token = auth.ok ? (fromHeader ?? auth.apiKey) : undefined;
     if (!auth.ok || typeof token !== "string" || !token
       || (auth.baseUrl !== undefined && originOf(auth.baseUrl) !== a.origin)
-      || Object.keys(auth.headers ?? {}).some((k) => k.toLowerCase() === "authorization")) return fail(p, "gate");
+      || (authz.length > 0 && fromHeader === undefined)) return fail(p, "gate");
     const headers = a.headers(token);
     if (!headers) return fail(p, "gate");
     const fp = createHash("sha256").update(token).digest("hex");

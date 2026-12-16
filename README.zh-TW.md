@@ -312,7 +312,7 @@ pi install git:github.com/Nanako0129/coralline
 只想試用一個 session、不安裝的話，執行 `pi -e /path/to/coralline/pi/index.ts`。這個 extension 讀的是同一份 `~/.claude/coralline.conf`（或 `CORALLINE_CONFIG`）與主題，畫出同一條 bar：每次 session 啟動時由 bash 評估一次設定檔，評估時會 export `CORALLINE_HOST=pi`，設定檔可以據此分支；footer 本身不會 fork。有一個測試會把每個主題與風格分別交給兩種 renderer 渲染，並要求輸出完全相同。
 
 - 區段：`dir`、`project`、`git`、`model`、`effort`（pi 的 thinking level，只在推理模型顯示）、`ctx`、`cost`、`duration`、`clock`、`node`、`python`、`limit5h`、`limit7d`。其他區段在 pi 沒有資料，不會顯示。其他 extension 用 `ctx.ui.setStatus()` 設定的文字，會像 pi 內建 footer 一樣在 bar 下方獨立一行。
-- `limit5h` 與 `limit7d` 顯示目前模型所屬 provider 的方案額度：`openai-codex`（ChatGPT 方案）、`kimi-coding`、`zai` / `zai-coding-cn`（GLM Coding Plan）與 `opencode-go`。extension 用 pi 已經為該模型解析好的憑證查詢 provider 的 usage endpoint，最多每分鐘一次，而且只在回應結束、切換模型或 session 啟動之後才查。除了 OpenCode，這些 endpoint 都沒有官方文件，隨時可能改變；查詢失敗或回應無法辨識時，額度區段就不顯示。設 `VL_PI_QUOTA=0` 可關閉所有額度查詢。其他 provider（包括 GitHub Copilot 與 Google AI Ultra）不顯示額度。
+- `limit5h` 與 `limit7d` 顯示目前模型所屬 provider 的方案額度：`openai-codex`（ChatGPT 方案）、`kimi-coding`、`zai` / `zai-coding-cn`（GLM Coding Plan）、`opencode-go`，以及 `google-ai-ultra`（Google AI Ultra 方案）；後者是所有 Gemini 模型共用的單一月額度，顯示在 `limit7d` 的位置、標籤為 `mo`。extension 用 pi 已經為該模型解析好的憑證查詢 provider 的 usage endpoint，最多每分鐘一次，而且只在回應結束、切換模型或 session 啟動之後才查。除了 OpenCode，這些 endpoint 都沒有官方文件，隨時可能改變；查詢失敗或回應無法辨識時，額度區段就不顯示。設 `VL_PI_QUOTA=0` 可關閉所有額度查詢。其他 provider（包括 GitHub Copilot）不顯示額度。
 - 憑證只會送往該 provider 的官方 origin，而且只在模型本身的 base URL 就是那個 origin 時才送，所以自訂 base URL 或 proxy 永遠收不到。不會寫入任何檔案，token、account ID 與 provider 的訊息都不會出現在 footer。
 
 ### 信任與安全

@@ -5,7 +5,9 @@
 
 import type { Conf } from "./config.ts";
 
-export interface Window { pct: number; resetsAt?: number }   // resetsAt: epoch seconds
+// resetsAt: epoch seconds. label replaces the pill's "5h"/"7d" when the provider's window
+// is another length (Google AI Ultra's monthly allowance rides in the 7d slot as "mo").
+export interface Window { pct: number; resetsAt?: number; label?: string }
 
 export interface State {
   now: number;                 // epoch seconds
@@ -137,7 +139,7 @@ function limitPill(label: string, w: Window | undefined, bgc: string, c: Conf, n
   const v = round0(w.pct);
   let rst = "";
   if (w.resetsAt !== undefined && Number.isFinite(w.resetsAt)) rst = `${fg(c.VL_FG_DIM)}↺${fmtCountdown(w.resetsAt, now)}`;
-  return { bg: bgc, txt: `${fg(pctFg(v, c))} ${label} ${makeBar(v, c)} ${v}% ${rst} ` };
+  return { bg: bgc, txt: `${fg(pctFg(v, c))} ${w.label ?? label} ${makeBar(v, c)} ${v}% ${rst} ` };
 }
 
 const SEGS: Record<string, SegFn> = {
