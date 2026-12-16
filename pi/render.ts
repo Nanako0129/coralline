@@ -25,6 +25,12 @@ export interface State {
   python?: string;
   five?: Window;
   seven?: Window;
+  cacheHit?: number;           // session prompt-cache hit ratio, 0..100
+  cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
+  toks?: number;               // output tokens per second of the last response (decode)
+  toksFloor?: boolean;         // toks includes prefill/hidden reasoning time: a lower bound (≥)
+  ttft?: number;               // ms from the request leaving to its first streamed token
+  balance?: number;            // API credit left in USD (pi quota adapters that report one)
 }
 
 const R = "\x1b[0m", BOLD = "\x1b[1m", NORM = "\x1b[22m";
@@ -83,8 +89,13 @@ export function fmtCountdown(resetsAt: number, now: number): string {
   return `${m}m`;
 }
 
-export function fmtDuration(ms: number): string {
+export function fmtDuration(ms: number, secs = false): string {
   const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  if (secs) {
+    if (h > 0) return `${h}h${pad2(m)}m${pad2(s % 60)}s`;
+    if (m > 0) return `${m}m${pad2(s % 60)}s`;
+    return `${s}s`;
+  }
   if (h > 0) return `${h}h${pad2(m)}m`;
   if (m > 0) return `${m}m`;
   return `${s}s`;
@@ -142,6 +153,47 @@ function limitPill(label: string, w: Window | undefined, bgc: string, c: Conf, n
   return { bg: bgc, txt: `${fg(pctFg(v, c))} ${w.label ?? label} ${makeBar(v, c)} ${v}% ${rst} ` };
 }
 
+// One response's stream as pi/index.ts stamps it (epoch ms, 0 = never).
+export interface Stream {
+  out: unknown;           // usage.output: reasoning tokens included
+  reasoning: unknown;     // usage.reasoning: pi's OpenAI-completions adapter reports 0 for "not sent"
+  countsReasoning: boolean;   // this provider/model has reported a count above 0: its 0 is real
+  hidden: boolean;        // a reasoning model whose thinking did not stream
+  toolOpened: boolean;    // the first delta was a tool call's
+  deltas: number;         // streamed *_delta events
+  firstDelta: number;     // the first of them: the decode window opens
+  respStart: number;      // the provider request that produced the response
+  end: number;            // message_end
+}
+
+// A first delta that waited more than this many times the stream's own length marks a
+// response delivered in one flush rather than streamed as generated: BazaarLink's :floor
+// route sent 993 tokens within 1362 ms after a 10058 ms wait (729 tok/s), and its own
+// /v1/generation stats saw the same late first token, so nothing downstream can time the
+// decode. ponytail: a ratio, not a measurement; a long prefill before a short reply also
+// trips it and shows the floor. Raise it if honest streams read as floors.
+const FLUSH_RATIO = 4;
+
+// Decode rate of one response, in tok/s, or undefined when it cannot be timed (no stream,
+// or a single delta). Normally all output over the first delta to the end. Tool-call
+// arguments can be buffered and land in one burst (BazaarLink: 95 tokens within 1 ms, after
+// a 299 ms pause in which they were generated): after streamed text or thinking that pause
+// sits inside the window, but a response the burst opens has no window, so it takes the
+// floor, as does a flushed response (FLUSH_RATIO). Under hidden reasoning the first
+// delta comes after the reasoning: subtract a reported count, and trust a 0 only from a
+// model known to report counts (see Stream.reasoning). The floor is the whole request
+// from respStart, drawn with ≥.
+export function decodeRate(s: Stream): { toks: number; floor: boolean } | undefined {
+  const out = s.out, r = s.reasoning, w = s.end - s.firstDelta;
+  if (!s.firstDelta || typeof out !== "number" || !(out > 0) || s.deltas < 2) return;
+  const flushed = s.respStart > 0 && s.firstDelta - s.respStart > FLUSH_RATIO * w;
+  if (w >= 2 && !s.toolOpened && !flushed) {
+    if (!s.hidden || (r === 0 && s.countsReasoning)) return { toks: (out * 1000) / w, floor: false };
+    if (typeof r === "number" && r > 0 && r < out) return { toks: ((out - r) * 1000) / w, floor: false };
+  }
+  if (s.respStart && s.end - s.respStart >= 2) return { toks: (out * 1000) / (s.end - s.respStart), floor: true };
+}
+
 const SEGS: Record<string, SegFn> = {
   dir(c, s) {
     if (!s.cwd) return;
@@ -173,6 +225,16 @@ const SEGS: Record<string, SegFn> = {
   },
   limit5h: (c, s) => limitPill("5h", s.five, c.VL_BG_5H, c, s.now),
   limit7d: (c, s) => limitPill("7d", s.seven, c.VL_BG_7D, c, s.now),
+  // pi only: prepaid API credit left for the active provider (BazaarLink). statusline.sh
+  // has no such segment and skips the name. Cost's ground, ink and decimals: a hot ink
+  // on the pastel cost pill was unreadable (morning-haze), so a negative value shows
+  // only its minus sign.
+  balance(c, s) {
+    const v = s.balance;
+    if (v === undefined || !Number.isFinite(v)) return;
+    const amt = `${v < 0 ? "-" : ""}$${fixedEven(Math.abs(v), +c.VL_COST_DECIMALS)}`;
+    return { bg: c.VL_BG_BALANCE || c.VL_BG_COST, txt: `${fg(c.VL_FG_TEXT)} ${amt} left ` };
+  },
   cost(c, s) {
     let v = s.cost;
     // statusline.sh's printf rejects most subnormals (strtod ERANGE): 5e-324..1e-310 hide
@@ -195,6 +257,37 @@ const SEGS: Record<string, SegFn> = {
     if (!s.durationMs || s.durationMs <= 0) return;
     return { bg: c.VL_BG_DURATION, txt: `${fg(c.VL_FG_TEXT)} ⧖ ${fmtDuration(s.durationMs)} ` };
   },
+  // statusline.sh seg_cache: inverted thresholds (a high hit ratio is good), then the
+  // countdown to the cache expiring (seconds under an hour) or "cold". pi knows the
+  // lifetime only for models that declare one; without it there is nothing to count
+  // down to, so neither marker is drawn rather than a "cold" that may be false.
+  cache(c, s) {
+    if (s.cacheHit === undefined || !Number.isFinite(s.cacheHit)) return;
+    const v = round0(s.cacheHit);
+    let left = "";
+    if (s.cacheExp !== undefined) {
+      const diff = Math.floor(s.cacheExp) - Math.floor(s.now);
+      left = diff > 0 ? `${fg(c.VL_FG_DIM)}↺${fmtDuration(diff * 1000, diff < 3600)} ` : `${fg(c.VL_FG_DIM)}cold `;
+    }
+    return { bg: c.VL_BG_CACHE || c.VL_BG_CTX, txt: `${fg(pctFg(100 - v, c))} ${c.VL_CACHE_GLYPH} ${v}% ${left}` };
+  },
+  // statusline.sh seg_toks: the value in OK, the unit in DIM, on the ctx ground. pi
+  // streams every response, so the rate is always the measured decode rate (no "≥").
+  // statusline.sh seg_ttft: tenths of a second under 10 s, whole seconds (rounded) above.
+  // pi times every response from the provider request to its first delta, where the
+  // bash renderer can only recover responses that open with thinking.
+  ttft(c, s) {
+    if (s.ttft === undefined || !Number.isFinite(s.ttft) || s.ttft < 0) return;
+    const g = c.VL_TTFT_GLYPH ? `${c.VL_TTFT_GLYPH} ` : "";
+    const t = Math.floor((s.ttft + 50) / 100);   // tenths
+    const v = t < 100 ? `${Math.floor(t / 10)}.${t % 10}${fg(c.VL_FG_DIM)}s` : `${fmtDuration(Math.floor((s.ttft + 500) / 1000) * 1000, true)}${fg(c.VL_FG_DIM)}`;
+    return { bg: c.VL_BG_TTFT || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${v} ` };
+  },
+  toks(c, s) {
+    if (s.toks === undefined || !Number.isFinite(s.toks) || s.toks <= 0) return;
+    const g = c.VL_TOKS_GLYPH ? `${c.VL_TOKS_GLYPH} ` : "";
+    return { bg: c.VL_BG_TOKS || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${s.toksFloor ? "≥" : ""}${fmtTok(Math.round(s.toks))} ${fg(c.VL_FG_DIM)}tok/s ` };
+  },
   effort(c, s) {
     if (!s.effort || s.effort === "off") return;
     return { bg: c.VL_BG_EFFORT, txt: `${fg(c.VL_FG_TEXT)} ψ ${s.effort === "medium" ? "med" : clean(s.effort)} ` };
@@ -208,7 +301,7 @@ const SEGS: Record<string, SegFn> = {
     return { bg: c.VL_BG_PYTHON || c.VL_BG_MODEL, txt: `${fg(c.VL_FG_TEXT)} ${c.VL_PY_GLYPH} ${clean(s.python)} ` };
   },
 };
-// ponytail: segments with no pi data (cache, toks, ttft, burn, fable, relay, subagents,
+// ponytail: segments with no pi data (burn, fable, relay, subagents,
 // style, lines, stash) are skipped like any unknown name; add one when pi exposes its data.
 
 export const words = (list: string) => list.split(/\s+/).filter(Boolean);

@@ -9,7 +9,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
-import { clean, fixedEven, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
+import { clean, decodeRate, fixedEven, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
 
 const REPO = resolve(import.meta.dirname, "../..");
 
@@ -155,8 +155,9 @@ const SEGS = "dir model effort ctx limit5h limit7d cost duration";
 const now = Math.floor(Date.now() / 1000);
 const five = now + 3 * 3600 + 30, seven = now + 2 * 86400 + 5 * 3600 + 30;
 
-function bashRows(conf: string, cwd: string, home: string, columns?: number, cost = 1.2345): string[] {
+function bashRows(conf: string, cwd: string, home: string, columns?: number, cost = 1.2345, extra: object = {}): string[] {
   const payload = {
+    ...extra,
     session_id: "golden", cwd, workspace: { current_dir: cwd },
     model: { display_name: "Claude Fable 5" }, effort: { level: "medium" },
     context_window: { used_percentage: 62.5, total_input_tokens: 1234567, total_output_tokens: 45678,
@@ -244,4 +245,97 @@ test("golden parity: head rows, cost ties, extended defaults, tight wraps", asyn
     if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// cache: statusline.sh reads prompt_cache.hit_ratio (0..1) and expires_at; pi computes
+// the same two numbers. Same theme, same values, same row.
+test("golden parity: cache countdown, long countdown and cold", async () => {
+  const home = mkdtempSync(join(tmpdir(), "coralline-pi-"));
+  const saved = process.env.CORALLINE_CONFIG;
+  try {
+    for (const theme of ["claude-coral.conf", "nord.conf"]) for (const ascii of ["0", "1"]) {
+      const conf = join(home, `cache-${theme}-${ascii}`);
+      writeFileSync(conf, `. "${join(REPO, "themes", theme)}"\nVL_SEGMENTS="cache"\nVL_ASCII=${ascii}\n`);
+      process.env.CORALLINE_CONFIG = conf;
+      const c = await loadConf();
+      for (const [hit, ahead] of [[0.9812, 125], [0.42, 4000], [0.3, -5], [0.1, 59]] as const) {
+        // statusline.sh reads its own clock: allow the second it may tick over between the two.
+        const t = Math.floor(Date.now() / 1000), exp = t + ahead;
+        const bash = bashRows(conf, home, home, 0, 1.2345, { prompt_cache: { hit_ratio: hit, expires_at: exp } });
+        const ts = [t, t + 1, t + 2].map((n) => render(c, { now: n, width: 0, home, cwd: home, cacheHit: hit * 100, cacheExp: exp }));
+        assert.ok(ts.some((r) => JSON.stringify(r) === JSON.stringify(bash)), `${theme} ${ascii} ${hit} ${ahead}: ${JSON.stringify(bash)} vs ${JSON.stringify(ts[0])}`);
+      }
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("ttft matches seg_ttft: tenths under 10 s, rounded whole seconds above, word in ASCII", () => {
+  const c = resolveConf({ VL_SEGMENTS: "ttft" });
+  const at = (ms: number, conf = c) => render(conf, { now: 0, width: 0, home: "/h", cwd: "/h", ttft: ms })[0];
+  assert.ok(at(2449).includes(`\x1b[38;5;114m \u{F251} 2.4\x1b[38;5;245ms `));
+  assert.ok(at(9949).includes(` 9.9\x1b[38;5;245ms `));
+  assert.ok(at(9950).includes(` 10s\x1b[38;5;245m `));          // seg_ttft: (ms+500)/1000*1000 with seconds
+  assert.ok(at(75_400).includes(` 1m15s\x1b[38;5;245m `));
+  assert.ok(at(1200, resolveConf({ VL_SEGMENTS: "ttft", VL_ASCII: "1" })).includes(` ttft 1.2\x1b[38;5;245ms `));
+  assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);
+});
+
+test("balance: credit left on cost's ground and ink, hidden without data", () => {
+  const c = resolveConf({ VL_SEGMENTS: "balance" });
+  const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h", balance: 87.655 });
+  assert.ok(row.includes(`\x1b[48;2;212;125;145m\x1b[38;5;231m $87.66 left `));   // VL_BG_COST, VL_FG_TEXT
+  assert.ok(render(c, { now: 0, width: 0, home: "/h", cwd: "/h", balance: -1.2 })[0].includes(`\x1b[38;5;231m -$1.20 left `));
+  assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);
+  const own = resolveConf({ VL_SEGMENTS: "balance", VL_BG_BALANCE: "30", VL_COST_DECIMALS: "0" });
+  assert.ok(render(own, { now: 0, width: 0, home: "/h", cwd: "/h", balance: 5 })[0].includes(`\x1b[48;5;30m\x1b[38;5;231m $5 left `));
+});
+
+test("cache without a known lifetime draws no countdown or cold; toks matches seg_toks", () => {
+  const c = resolveConf({ VL_SEGMENTS: "cache toks" });
+  const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h", cacheHit: 75.4, toks: 1234.4 });
+  const plain = row.replace(/\x1b\[[0-9;]*m/g, "");
+  assert.match(plain, / ⛁ 75% (?!cold|↺)/);
+  // seg_toks: value in VL_FG_OK, the unit in VL_FG_DIM, glyph + space, fmt_tok of the rate.
+  assert.ok(row.includes(`\x1b[38;5;114m \u{F0E4} 1.2k \x1b[38;5;245mtok/s `));
+  const a = resolveConf({ VL_SEGMENTS: "toks", VL_ASCII: "1" });
+  assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 87.6 })[0].includes(`\x1b[38;5;114m 88 \x1b[38;5;245mtok/s `));
+  assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);   // no data: both hide
+  // A floor (hidden reasoning, no breakdown) carries seg_toks's ≥.
+  assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 416.4, toksFloor: true })[0].includes(`\x1b[38;5;114m ≥416 \x1b[38;5;245mtok/s `));
+});
+
+test("decodeRate: hidden reasoning and tool-call bursts never inflate tok/s", () => {
+  // Request at 100, first delta at 700, end at 1100; 1000 output tokens.
+  const base = { out: 1000, reasoning: undefined as unknown, countsReasoning: false, hidden: false, toolOpened: false, deltas: 50, firstDelta: 700, respStart: 100, end: 1100 };
+  const rate = (o: Partial<typeof base>) => decodeRate({ ...base, ...o });
+  assert.deepEqual(rate({}), { toks: 2500, floor: false });                                   // first delta to end, all output
+  assert.deepEqual(rate({ reasoning: 0 }), { toks: 2500, floor: false });                     // reasoning streamed: 0 is harmless
+  // Measured live through BazaarLink: thinking streamed, a 299 ms pause, then 95 tool-call
+  // tokens within 1 ms; the pause is the arguments' generation (request at 0 here).
+  assert.deepEqual(rate({ out: 235, reasoning: 140, firstDelta: 1575, end: 2728, respStart: 1 }), { toks: (235 * 1000) / 1153, floor: false });
+  // A flush: 993 tokens within 1362 ms after a 10058 ms wait (729 tok/s live) is a floor.
+  assert.deepEqual(rate({ out: 993, firstDelta: 10058, end: 11420, respStart: 1 }), { toks: (993 * 1000) / 11419, floor: true });
+  // Right at the ratio the window still counts.
+  assert.deepEqual(rate({ firstDelta: 1700, end: 2100, respStart: 100 }), { toks: 2500, floor: false });
+  // A response the tool-call burst opens has no window: whole-request floor.
+  assert.deepEqual(rate({ toolOpened: true }), { toks: 1000, floor: true });
+  // Hidden reasoning: subtract a reported count; 0 is pi's "not sent", so floor.
+  assert.deepEqual(rate({ hidden: true, reasoning: 600 }), { toks: 1000, floor: false });
+  assert.deepEqual(rate({ hidden: true, reasoning: 0 }), { toks: 1000, floor: true });
+  // ...unless this model has reported counts before: then the model did not reason (live:
+  // 216 text tokens in 73 deltas over 1247 ms, after earlier responses reported 54 and 4).
+  assert.deepEqual(rate({ hidden: true, reasoning: 0, countsReasoning: true }), { toks: 2500, floor: false });
+  assert.deepEqual(rate({ hidden: true, reasoning: 0, countsReasoning: true, toolOpened: true }), { toks: 1000, floor: true });
+  assert.deepEqual(rate({ hidden: true }), { toks: 1000, floor: true });
+  assert.deepEqual(rate({ hidden: true, reasoning: 1000 }), { toks: 1000, floor: true });     // reasoning == output: not usable
+  // Nothing to time.
+  assert.equal(rate({ hidden: true, respStart: 0 }), undefined);                               // no request stamp
+  assert.equal(rate({ toolOpened: true, respStart: 0 }), undefined);
+  assert.equal(rate({ deltas: 1 }), undefined);                                                // one delta: no span
+  assert.equal(rate({ out: 0 }), undefined);
+  assert.equal(rate({ firstDelta: 0 }), undefined);
+  assert.equal(rate({ end: 701, respStart: 0 }), undefined);
 });

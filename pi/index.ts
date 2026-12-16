@@ -14,7 +14,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { loadConf, resolveConf, type Conf } from "./config.ts";
 import { createQuota } from "./quota.ts";
-import { parseGitStatus, render, words, type State } from "./render.ts";
+import { decodeRate, parseGitStatus, render, words, type State } from "./render.ts";
 
 // Walk up from dir for the first non-empty pin file (statusline.sh runtime_node/_python).
 function pinFile(dir: string, names: string[]): string | undefined {
@@ -39,13 +39,38 @@ function runGit(cwd: string, args: string[]): Promise<string | undefined> {
       (err, out) => done(err ? undefined : out)));
 }
 
+// A response touched the prompt cache only if the provider read a prompt: a request that
+// failed before streaming ends with all-zero usage.
+const prompted = (u: any) => !!u && (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0) > 0;
+
 export default function coralline(pi: ExtensionAPI) {
   let conf: Conf = resolveConf({});
   let requestRender = () => {};
   let ticker: ReturnType<typeof setInterval> | undefined;
   let gitBusy = false, gitAgain = false;
   let startMs = 0;
+  // cache: the end of the last live response that touched the prompt cache, epoch ms,
+  // keyed by provider/model (each model has its own cache). toks: first streamed delta
+  // of the response in flight, and the last measured rate.
+  const liveTouch = new Map<string, number>();
+  // provider/model keys that have reported a reasoning count above 0: their 0 is a real 0.
+  const countsReasoning = new Set<string>();
+  // A "warm" decision only starts the warming request; pi persists a cache_warm usage
+  // entry once it succeeds, with no extension event for it. Between the two, the ticker
+  // re-reads the session (refresh) until that entry lands or 60 s pass.
+  let warmCtx: ExtensionContext | undefined;
+  let warmSince = 0;
+  let firstDelta = 0;
+  let toks: number | undefined;
+  let reqStart = 0;
+  let respStart = 0;          // the request that produced the response in flight
+  let sawThinking = false;    // its reasoning streamed as thinking deltas
+  let toolOpened = false;     // its first delta was a tool call's
+  let deltas = 0;             // its streamed *_delta events
+  let toksFloor = false;      // toks is a lower bound (prefill-inclusive), drawn with ≥
+  let ttft: number | undefined;
   let provider: string | undefined;
+  const quotaOn = () => conf.VL_PI_QUOTA === "1";
   // render.ts works in "/" paths; native Windows hands over C:\Users\... (and often no HOME).
   const slash = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
   const st: Omit<State, "now" | "width"> = { home: slash(process.env.HOME || homedir()), cwd: "" };
@@ -97,6 +122,44 @@ export default function coralline(pi: ExtensionAPI) {
     }
     st.tok = t;
     st.cost = cost;
+    // Hit ratio over the session's real responses (warming refreshes are left out), as
+    // Claude Code's prompt_cache.hit_ratio: cacheRead / (cacheRead + cacheWrite + input).
+    // The countdown follows the active model only: another model's responses and warms
+    // touched a different cache.
+    let cr = 0, all = 0, cacheTouched = 0;
+    const key = `${ctx.model?.provider}/${ctx.model?.id}`;
+    for (const e of ctx.sessionManager.getEntries() as any[]) {
+      const u = e.type === "message" && e.message?.role === "assistant" ? e.message.usage : undefined;
+      if (!u) continue;
+      if (u.reasoning > 0) countsReasoning.add(`${e.message.provider}/${e.message.model}`);
+      cr += u.cacheRead || 0;
+      all += (u.cacheRead || 0) + (u.cacheWrite || 0) + (u.input || 0);
+      // A stored response carries its request start; message_end below records the real
+      // end live, so only a resumed session counts down from a few seconds early.
+      if (prompted(u) && typeof e.message.timestamp === "number" && `${e.message.provider}/${e.message.model}` === key) {
+        cacheTouched = Math.max(cacheTouched, e.message.timestamp);
+      }
+    }
+    cacheTouched = Math.max(cacheTouched, liveTouch.get(key) ?? 0);
+    // A cache_warm entry names the response model (possibly a dated variant of the id), but
+    // pi only warms the last request's cache: credit it to the response before it.
+    let lastKey = "";
+    for (const e of ctx.sessionManager.getEntries() as any[]) {
+      if (e.type === "message" && e.message?.role === "assistant") lastKey = `${e.message.provider}/${e.message.model}`;
+      if (e.type !== "usage" || e.kind !== "cache_warm") continue;
+      const t = Date.parse(e.timestamp);
+      if (!Number.isFinite(t)) continue;
+      if (t >= warmSince) warmCtx = undefined;
+      if (lastKey === key) cacheTouched = Math.max(cacheTouched, t);
+    }
+    st.cacheHit = all > 0 ? (cr / all) * 100 : undefined;
+    // Lifetime of the tier pi requests (PI_CACHE_RETENTION=long selects the long one);
+    // unknown for models that declare none.
+    const life = ctx.model?.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
+    st.cacheExp = typeof life === "number" && cacheTouched ? cacheTouched / 1000 + life : undefined;
+    st.toks = toks;
+    st.toksFloor = toksFloor;
+    st.ttft = ttft;
     const segs = listed();
     st.node = segs.includes("node") ? pinFile(ctx.cwd, [".nvmrc", ".node-version"])?.replace(/^v/, "") : undefined;
     st.python = segs.includes("python")
@@ -115,7 +178,10 @@ export default function coralline(pi: ExtensionAPI) {
       requestRender = () => tui.requestRender();
       const unsub = footerData.onBranchChange(() => void refreshGit(st.cwd));
       // Clock, duration and countdowns move without any pi event; render() is pure formatting.
-      ticker = setInterval(requestRender, 1000);
+      ticker = setInterval(() => {
+        if (warmCtx && Date.now() - warmSince > 60_000) warmCtx = undefined;
+        if (warmCtx) refresh(warmCtx); else requestRender();
+      }, 1000);
       ticker.unref?.();
       return {
         dispose() { unsub(); if (ticker) clearInterval(ticker); requestRender = () => {}; },
@@ -128,6 +194,9 @@ export default function coralline(pi: ExtensionAPI) {
           const statuses = [...footerData.getExtensionStatuses().entries()]
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([, t]) => t.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim());
+          if (conf.VL_PI_DEBUG === "1") {   // why a quota/balance pill is missing: a fixed code, never provider text
+            statuses.push(`coralline quota ${provider ?? "-"}: ${(provider && quota.lastError(provider)) || "ok"}${quotaOn() ? "" : " (off)"}`);
+          }
           if (statuses.length) lines.push(statuses.join(" "));
           return lines.map((l) => truncateToWidth(l, width, ""));
         },
@@ -160,6 +229,49 @@ export default function coralline(pi: ExtensionAPI) {
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
   });
-  pi.on("session_shutdown", async () => { quota.dispose(); if (ticker) clearInterval(ticker); });
+  // Decode rate: see decodeRate. Streaming handlers stay O(1): they only stamp times.
+  // TTFT: the provider request leaving (each retry restarts it) to the first delta.
+  on("before_provider_request", () => { reqStart = Date.now(); });
+  on("message_start", () => { firstDelta = deltas = 0; sawThinking = toolOpened = false; });
+  pi.on("message_update", async (e) => {
+    if (!live || e.message.role !== "assistant") return;
+    const t = e.assistantMessageEvent.type;
+    if (!t.endsWith("_delta")) return;
+    const now = Date.now();
+    deltas++;
+    if (t === "thinking_delta") sawThinking = true;
+    if (!firstDelta) {
+      firstDelta = now;
+      toolOpened = t === "toolcall_delta";
+      respStart = reqStart;
+      if (reqStart && firstDelta >= reqStart) ttft = firstDelta - reqStart;
+      reqStart = 0;
+    }
+  });
+  pi.on("message_end", async (e, ctx) => {
+    if (!live || e.message.role !== "assistant") return;
+    const end = Date.now(), usage = (e.message as any).usage;
+    const hidden = !sawThinking && !!ctx.model?.reasoning && pi.getThinkingLevel() !== "off";
+    const mkey = `${(e.message as any).provider}/${(e.message as any).model}`;
+    if (usage?.reasoning > 0) countsReasoning.add(mkey);
+    const r = decodeRate({ out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
+      hidden, toolOpened, deltas, firstDelta, respStart, end });
+    // A response with no output to time (it failed before streaming, or was aborted before
+    // reporting usage) clears the rate rather than leaving the previous response's as the
+    // latest; a positive output too short to time (one delta) keeps it.
+    if (r) { toks = r.toks; toksFloor = r.floor; }
+    else if (!firstDelta || !(usage?.output > 0)) { toks = undefined; toksFloor = false; }
+    if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
+    firstDelta = 0;
+    if (prompted(usage)) liveTouch.set(mkey, end);
+    refresh(ctx);
+  });
+  // A warming refresh keeps the cache alive once it succeeds (see warmCtx). ponytail: pi's
+  // own decision is read here; a later extension that overrides it to "stop" only costs
+  // 60 s of one-per-second session reads.
+  pi.on("cache_warming_decision", async (e, ctx) => {
+    if (live && e.action === "warm") { warmCtx = ctx; warmSince = Date.now(); }
+  });
+  pi.on("session_shutdown", async () => { warmCtx = undefined; quota.dispose(); if (ticker) clearInterval(ticker); });
 }
 
