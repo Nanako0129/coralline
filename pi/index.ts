@@ -52,7 +52,7 @@ export default function coralline(pi: ExtensionAPI) {
   // cache: the end of the last live response that touched the prompt cache, epoch ms,
   // keyed by provider/model (each model has its own cache). toks: first streamed delta
   // of the response in flight, and the last measured rate.
-  let liveTouch = { key: "", t: 0 };
+  const liveTouch = new Map<string, number>();
   // provider/model keys that have reported a reasoning count above 0: their 0 is a real 0.
   const countsReasoning = new Set<string>();
   // A "warm" decision only starts the warming request; pi persists a cache_warm usage
@@ -140,7 +140,7 @@ export default function coralline(pi: ExtensionAPI) {
         cacheTouched = Math.max(cacheTouched, e.message.timestamp);
       }
     }
-    if (liveTouch.key === key) cacheTouched = Math.max(cacheTouched, liveTouch.t);
+    cacheTouched = Math.max(cacheTouched, liveTouch.get(key) ?? 0);
     // A cache_warm entry names the response model (possibly a dated variant of the id), but
     // pi only warms the last request's cache: credit it to the response before it.
     let lastKey = "";
@@ -262,7 +262,7 @@ export default function coralline(pi: ExtensionAPI) {
     else if (!firstDelta) { toks = undefined; toksFloor = false; }
     if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
-    if (prompted(usage)) liveTouch = { key: mkey, t: end };
+    if (prompted(usage)) liveTouch.set(mkey, end);
     refresh(ctx);
   });
   // A warming refresh keeps the cache alive once it succeeds (see warmCtx). ponytail: pi's
