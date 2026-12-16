@@ -86,7 +86,15 @@ export default function coralline(pi: ExtensionAPI) {
   // 250 ms and one in flight, as its docs ask; without pi-subagents nothing answers.
   let subTasks: SubTask[] = [];
   let subCtx: ExtensionContext | undefined;
-  let parentCost: number | undefined, childCost = 0;
+  // cost = the session's own spend + the children's. A foreground subagent's spend is
+  // already in its subagent tool result's usage, which the cost RPC's childTotal also
+  // counts, so once that RPC answers those results leave the session sum (subToolCost)
+  // and childTotal carries every child once. ponytail: a renamed wait tool
+  // (config.waitTool.name) is not recognized; its results would count twice.
+  let parentCost: number | undefined, subToolCost = 0, childCost: number | undefined;
+  const SUB_TOOLS = new Set(["subagent", "bg_wait"]);
+  const totalCost = () => parentCost === undefined ? undefined
+    : childCost === undefined ? parentCost : parentCost - subToolCost + childCost;
   const subOn = () => conf.VL_PI_SUB_ROWS === "1" || listed().includes("subagents");
   // A fleet model is "provider/id" or a bare id, possibly with pi's ":<thinking level>"
   // suffix (seen live: "bazaarlink/deepseek-v4.1-flash-1214:floor:high"). The registry
@@ -156,8 +164,8 @@ export default function coralline(pi: ExtensionAPI) {
   // ponytail: unresolvedAsyncChildren > 0 makes it a lower bound, not marked as one.
   const readCost = rpcReader("cost", (d) => {
     const v = d?.version === 1 ? d.childTotal?.cost : undefined;
-    childCost = typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
-    if (parentCost !== undefined) st.cost = parentCost + childCost;
+    childCost = typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;   // unreadable: session sum alone
+    st.cost = totalCost();
     requestRender();
   }, () => listed().includes("cost"));
   for (const ev of ["subagents:rpc:v1:ready", "subagent:jobs-changed", "subagent:async-started", "subagent:async-complete",
@@ -202,7 +210,7 @@ export default function coralline(pi: ExtensionAPI) {
     // ↑/↓ are session totals (pi's footer); cr/cw are the latest response's, like
     // statusline.sh's context_window.current_usage.
     const t = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    let cost = 0;
+    let cost = 0, subCost = 0;
     for (const e of ctx.sessionManager.getEntries() as any[]) {
       // Same sources as pi's own footer totals (footer.js getSessionStats).
       const u = e.type === "usage" ? e.usage
@@ -212,10 +220,12 @@ export default function coralline(pi: ExtensionAPI) {
       t.input += u.input || 0; t.output += u.output || 0;
       if (e.type === "message" && e.message.role === "assistant") { t.cacheRead = u.cacheRead || 0; t.cacheWrite = u.cacheWrite || 0; }
       cost += u.cost?.total || 0;
+      if (e.type === "message" && e.message.role === "toolResult" && SUB_TOOLS.has(e.message.toolName)) subCost += u.cost?.total || 0;
     }
     st.tok = t;
     parentCost = cost;
-    st.cost = cost + childCost;
+    subToolCost = subCost;
+    st.cost = totalCost();
     // Hit ratio over the session's real responses (warming refreshes are left out), as
     // Claude Code's prompt_cache.hit_ratio: cacheRead / (cacheRead + cacheWrite + input).
     // The countdown follows the active model only: another model's responses and warms
@@ -309,7 +319,7 @@ export default function coralline(pi: ExtensionAPI) {
     if (!live) return;
     conf = await loadConf();
     subCtx = ctx;
-    subTasks = []; st.subagents = undefined; childCost = 0;
+    subTasks = []; st.subagents = undefined; childCost = undefined;
     readFleet();
     readCost();
     if (ticker) clearInterval(ticker);
