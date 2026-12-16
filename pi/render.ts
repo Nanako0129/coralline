@@ -46,6 +46,13 @@ export function round0(x: number): number {
   return d > 0.5 ? f + 1 : d < 0.5 ? f : f % 2 === 0 ? f : f + 1;
 }
 
+// printf '%.Nf': toFixed rounds an exact binary tie (0.125 → 0.13) up, printf to even (0.12).
+export function fixedEven(x: number, d: number): string {
+  const m = 10 ** d, f = Math.floor(x * m);
+  if (x * m - f === 0.5 && (f + 0.5) / m === x) return ((f % 2 === 0 ? f : f + 1) / m).toFixed(d);
+  return x.toFixed(d);
+}
+
 export function fmtTok(n: number): string {
   if (n >= 1e6) return `${Math.floor(n / 1e6)}.${Math.floor((n % 1e6) / 1e5)}M`;
   if (n >= 1e3) return `${Math.floor(n / 1e3)}.${Math.floor((n % 1e3) / 100)}k`;
@@ -156,7 +163,7 @@ const SEGS: Record<string, SegFn> = {
     let v = s.cost;
     if (v === undefined || !Number.isFinite(v) || v < 0 || v > 1e9) return;
     if (v === 0 && c.VL_COST_ALWAYS_SHOW !== "1") return;
-    return { bg: c.VL_BG_COST, txt: `${fg(c.VL_FG_TEXT)} $${v.toFixed(+c.VL_COST_DECIMALS)} ` };
+    return { bg: c.VL_BG_COST, txt: `${fg(c.VL_FG_TEXT)} $${fixedEven(v, +c.VL_COST_DECIMALS)} ` };
   },
   clock(c, s) {
     if (c.VL_CLOCK === "off") return;
@@ -220,7 +227,7 @@ function renderRow(segs: Seg[], c: Conf): string {
 
 export function render(c: Conf, s: State): string[] {
   const lines: string[] = [];
-  const row = words(c.VL_SEGMENTS + " " + c.VL_SEGMENTS2 + " " + c.VL_SEGMENTS3);
+  const row = words([c.VL_HEAD_SEGMENTS, c.VL_SEGMENTS, c.VL_SEGMENTS2, c.VL_SEGMENTS3].join(" "));   // _SEG_ROWS
   const head = build(c.VL_HEAD_SEGMENTS, c, s, row);
   if (head.length) lines.push(renderRow(head, c));
 
@@ -236,9 +243,12 @@ export function render(c: Conf, s: State): string[] {
   if (s.width <= 0 || +c.VL_MAX_LINES <= 1) return [...lines, renderRow(segs, c)];
   // Greedy wrap; past VL_MAX_LINES everything left stays on the last line.
   const W = Math.max(1, s.width - +c.VL_WRAP_MARGIN);
+  // statusline.sh's widths as written: pill counts 2 for the caps and 1 per separator
+  // even when VL_ASCII empties them; lean counts characters (${#VL_LEAN_*}).
   const lean = c.VL_STYLE === "lean";
-  const capW = lean ? textWidth(c.VL_LEAN_CAP_L) + textWidth(c.VL_LEAN_CAP_R) : textWidth(c.VL_CAP_L) + textWidth(c.VL_CAP_R);
-  const sepW = textWidth(lean ? c.VL_LEAN_SEP : c.VL_SEP);
+  const chars = (x: string) => [...x].length;
+  const capW = lean ? chars(c.VL_LEAN_CAP_L) + chars(c.VL_LEAN_CAP_R) : 2;
+  const sepW = lean ? chars(c.VL_LEAN_SEP) : 1;
   let start = 0, line = 1, cur = capW + textWidth(segs[0].txt);
   for (let i = 1; i < segs.length; i++) {
     const need = cur + sepW + textWidth(segs[i].txt);

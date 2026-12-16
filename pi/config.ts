@@ -109,7 +109,13 @@ export function resolveConf(sourced: Conf): Conf {
   return c;
 }
 
-const DUMP = `CORALLINE_HOST=pi; export CORALLINE_HOST
+// The config runs with the defaults already assigned, as in statusline.sh, so
+// `VL_SEGMENTS="$VL_SEGMENTS duration"` extends the default list; inherited VL_*
+// environment values are cleared first for the same reason.
+const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+const DUMP = `unset $(compgen -v VL_) 2>/dev/null
+${Object.entries(DEFAULTS).map(([k, v]) => `${k}=${q(v)}`).join("\n")}
+CORALLINE_HOST=pi; export CORALLINE_HOST
 f="\${CORALLINE_CONFIG:-$HOME/.claude/coralline.conf}"
 [ -f "$f" ] && . "$f" </dev/null >/dev/null 2>&1
 for v in $(compgen -v VL_); do printf '%s=%s\\0' "$v" "\${!v}"; done`;

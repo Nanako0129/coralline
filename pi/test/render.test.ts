@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
-import { clean, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
+import { clean, fixedEven, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
 
 const REPO = resolve(import.meta.dirname, "../..");
 
@@ -26,6 +26,11 @@ test("formatters match the bash helpers", () => {
   assert.equal(round0(62.5), 62);
   assert.equal(round0(63.5), 64);
   assert.equal(round0(41.2), 41);
+  assert.equal(fixedEven(0.125, 2), "0.12");
+  assert.equal(fixedEven(0.135, 2), "0.14");
+  assert.equal(fixedEven(2.5, 0), "2");
+  assert.equal(fixedEven(3.5, 0), "4");
+  assert.equal(fixedEven(1.2345, 2), "1.23");
   assert.equal(trunc("feature-branch-name", 9), "feat…name");
   assert.equal(textWidth("\x1b[1m中文ab\x1b[0m"), 6);
   assert.equal(clean("a\x1b[31mb\x07c\x9b"), "a[31mbc");
@@ -64,14 +69,14 @@ const SEGS = "dir model effort ctx limit5h limit7d cost duration";
 const now = Math.floor(Date.now() / 1000);
 const five = now + 3 * 3600 + 30, seven = now + 2 * 86400 + 5 * 3600 + 30;
 
-function bashRows(conf: string, cwd: string, home: string, columns?: number): string[] {
+function bashRows(conf: string, cwd: string, home: string, columns?: number, cost = 1.2345): string[] {
   const payload = {
     session_id: "golden", cwd, workspace: { current_dir: cwd },
     model: { display_name: "Claude Fable 5" }, effort: { level: "medium" },
     context_window: { used_percentage: 62.5, total_input_tokens: 1234567, total_output_tokens: 45678,
       current_usage: { cache_read_input_tokens: 98765, cache_creation_input_tokens: 4321 } },
     rate_limits: { five_hour: { used_percentage: 41.2, resets_at: five }, seven_day: { used_percentage: 78.9, resets_at: seven } },
-    cost: { total_cost_usd: 1.2345, total_duration_ms: 5432100 },
+    cost: { total_cost_usd: cost, total_duration_ms: 5432100 },
   };
   const out = execFileSync("bash", [join(REPO, "statusline.sh")], {
     input: JSON.stringify(payload), cwd: home,
@@ -94,6 +99,8 @@ test("golden parity with statusline.sh across themes and looks", async () => {
     { style: "pill", ascii: "1", layout: "fixed", columns: 0 },
     { style: "pill", ascii: "0", layout: "auto", columns: 70 },
     { style: "lean", ascii: "0", layout: "auto", columns: 60 },
+    { style: "pill", ascii: "1", layout: "auto", columns: 120 },
+    { style: "classic", ascii: "1", layout: "auto", columns: 90 },
   ];
   const saved = process.env.CORALLINE_CONFIG;
   try {
@@ -109,6 +116,38 @@ test("golden parity with statusline.sh across themes and looks", async () => {
         five: { pct: 41.2, resetsAt: five }, seven: { pct: 78.9, resetsAt: seven },
       });
       assert.deepEqual(ts, bashRows(conf, cwd, home, l.columns), `${theme} ${JSON.stringify(l)}`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
+  }
+});
+
+// Cases the theme sweep does not reach: head row vs project, cost ties, a config
+// that extends the defaults, and a wrap that depends on the width accumulator.
+test("golden parity: head rows, cost ties, extended defaults, tight wraps", async () => {
+  const home = mkdtempSync(join(tmpdir(), "coralline-pi-"));
+  const cwd = join(home, "plain");
+  mkdirSync(cwd);
+  const base = { now, width: 0, home, cwd, model: "Claude Fable 5", effort: "medium", ctxPct: 62.5,
+    tok: { input: 1234567, output: 45678, cacheRead: 98765, cacheWrite: 4321 }, cost: 1.2345, durationMs: 5432100,
+    five: { pct: 41.2, resetsAt: five }, seven: { pct: 78.9, resetsAt: seven } };
+  const cases: { conf: string; cost?: number; columns?: number }[] = [
+    { conf: 'VL_HEAD_SEGMENTS="dir"\nVL_SEGMENTS="project model"' },
+    { conf: 'VL_SEGMENTS="cost"', cost: 0.125 },
+    { conf: 'VL_SEGMENTS="cost"\nVL_COST_DECIMALS=0', cost: 2.5 },
+    { conf: 'VL_SEGMENTS="$VL_SEGMENTS duration"\nVL_CLOCK=off' },   // clock off: bash reads its own clock
+    ...[40, 55, 64, 75, 88, 101].map((columns) => ({ conf: `VL_LAYOUT="auto"\nVL_SEGMENTS="${SEGS}"`, columns })),
+  ];
+  const saved = process.env.CORALLINE_CONFIG;
+  try {
+    for (const [i, k] of cases.entries()) {
+      const conf = join(home, `case-${i}.conf`);
+      writeFileSync(conf, k.conf + "\n");
+      process.env.CORALLINE_CONFIG = conf;
+      const c = await loadConf();
+      const cost = k.cost ?? 1.2345;
+      const ts = render(c, { ...base, cost, width: k.columns ?? 0 });
+      assert.deepEqual(ts, bashRows(conf, cwd, home, k.columns, cost), `${k.conf} @${k.columns ?? 0}`);
     }
   } finally {
     if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
