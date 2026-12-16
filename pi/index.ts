@@ -88,13 +88,22 @@ export default function coralline(pi: ExtensionAPI) {
   let subCtx: ExtensionContext | undefined;
   // cost = the session's own spend + the children's. A foreground subagent's spend is
   // already in its subagent tool result's usage, which the cost RPC's childTotal also
-  // counts, so once that RPC answers those results leave the session sum (subToolCost)
-  // and childTotal carries every child once. ponytail: a renamed wait tool
+  // counts. childTotal covers the current branch as it stood when the RPC was asked, so
+  // the same branch's subagent tool results are summed at that moment (subSnap) and
+  // swapped for it; results on other branches stay in the session sum. A failed or
+  // unanswered RPC falls back to the session sum alone. ponytail: a renamed wait tool
   // (config.waitTool.name) is not recognized; its results would count twice.
-  let parentCost: number | undefined, subToolCost = 0, childCost: number | undefined;
+  let parentCost: number | undefined, childCost: number | undefined, subSnap = 0;
   const SUB_TOOLS = new Set(["subagent", "bg_wait"]);
   const totalCost = () => parentCost === undefined ? undefined
-    : childCost === undefined ? parentCost : parentCost - subToolCost + childCost;
+    : childCost === undefined ? parentCost : parentCost - subSnap + childCost;
+  const branchSubCost = () => {
+    let c = 0;
+    for (const e of (subCtx?.sessionManager.getBranch() ?? []) as any[]) {
+      if (e.type === "message" && e.message?.role === "toolResult" && SUB_TOOLS.has(e.message.toolName)) c += e.message.usage?.cost?.total || 0;
+    }
+    return c;
+  };
   const subOn = () => conf.VL_PI_SUB_ROWS === "1" || listed().includes("subagents");
   // A fleet model is "provider/id" or a bare id, possibly with pi's ":<thinking level>"
   // suffix (seen live: "bazaarlink/deepseek-v4.1-flash-1214:floor:high"). The registry
@@ -126,25 +135,30 @@ export default function coralline(pi: ExtensionAPI) {
   }
   // One RPC method, read at most once per 250 ms with one request in flight; a trigger
   // during a read queues one more after it. No reply in 5 s (no pi-subagents) ends it.
-  function rpcReader(method: string, apply: (data: any) => void, wanted: () => boolean) {
+  // before() runs just before the request is sent and its value reaches apply() with the
+  // reply; fail() runs when the reply is an error or never comes.
+  function rpcReader<T>(method: string, apply: (data: any, snap: T) => void, wanted: () => boolean,
+    before: () => T, fail: () => void = () => {}) {
     let timer: ReturnType<typeof setTimeout> | undefined, busy = false, again = false;
     const ask = () => {
       busy = true;
       const requestId = randomUUID();
+      const snap = before();
       let finished = false, off: (() => void) | void;
-      const finish = () => {
+      const finish = (ok: boolean) => {
         if (finished) return;
         finished = true;
+        if (!ok) fail();
         clearTimeout(limit);
         if (typeof off === "function") off();
         busy = false;
         if (again) { again = false; read(); }
       };
-      const limit = setTimeout(finish, 5000);
+      const limit = setTimeout(() => finish(false), 5000);
       limit.unref?.();
       off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, (reply: any) => {
-        if (reply?.success) apply(reply.data);
-        finish();
+        if (reply?.success) apply(reply.data, snap);
+        finish(!!reply?.success);
       });
       pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method, params: {} });
     };
@@ -157,17 +171,18 @@ export default function coralline(pi: ExtensionAPI) {
     };
     return read;
   }
-  const readFleet = rpcReader("status", (d) => { if (d?.fleet?.version === 1) applyFleet(d.fleet); }, subOn);
+  const readFleet = rpcReader("status", (d) => { if (d?.fleet?.version === 1) applyFleet(d.fleet); }, subOn, () => undefined);
   // Children's spend for the cost pill: the cost method returns what /subagent-cost shows,
   // built from persisted subagent results and async completions, so it is read on turn
   // boundaries (agent_end, a subagent call ending, an async completion), not on a timer.
   // ponytail: unresolvedAsyncChildren > 0 makes it a lower bound, not marked as one.
-  const readCost = rpcReader("cost", (d) => {
+  const readCost = rpcReader("cost", (d, snap: number) => {
     const v = d?.version === 1 ? d.childTotal?.cost : undefined;
     childCost = typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;   // unreadable: session sum alone
+    subSnap = snap;
     st.cost = totalCost();
     requestRender();
-  }, () => listed().includes("cost"));
+  }, () => listed().includes("cost"), branchSubCost, () => { childCost = undefined; st.cost = totalCost(); requestRender(); });
   for (const ev of ["subagents:rpc:v1:ready", "subagent:jobs-changed", "subagent:async-started", "subagent:async-complete",
     "subagent:child-status", "subagent:process-terminal"]) pi.events.on(ev, () => readFleet());
   for (const ev of ["subagents:rpc:v1:ready", "subagent:async-complete"]) pi.events.on(ev, () => readCost());
@@ -210,7 +225,7 @@ export default function coralline(pi: ExtensionAPI) {
     // ↑/↓ are session totals (pi's footer); cr/cw are the latest response's, like
     // statusline.sh's context_window.current_usage.
     const t = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-    let cost = 0, subCost = 0;
+    let cost = 0;
     for (const e of ctx.sessionManager.getEntries() as any[]) {
       // Same sources as pi's own footer totals (footer.js getSessionStats).
       const u = e.type === "usage" ? e.usage
@@ -220,11 +235,9 @@ export default function coralline(pi: ExtensionAPI) {
       t.input += u.input || 0; t.output += u.output || 0;
       if (e.type === "message" && e.message.role === "assistant") { t.cacheRead = u.cacheRead || 0; t.cacheWrite = u.cacheWrite || 0; }
       cost += u.cost?.total || 0;
-      if (e.type === "message" && e.message.role === "toolResult" && SUB_TOOLS.has(e.message.toolName)) subCost += u.cost?.total || 0;
     }
     st.tok = t;
     parentCost = cost;
-    subToolCost = subCost;
     st.cost = totalCost();
     // Hit ratio over the session's real responses (warming refreshes are left out), as
     // Claude Code's prompt_cache.hit_ratio: cacheRead / (cacheRead + cacheWrite + input).
