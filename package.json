@@ -1,0 +1,19 @@
+{
+  "name": "coralline",
+  "private": true,
+  "description": "Powerlevel10k-inspired statusline for Claude Code, and a native footer for the pi coding agent",
+  "keywords": ["pi-package"],
+  "license": "MIT",
+  "type": "module",
+  "pi": {
+    "extensions": ["./pi/index.ts"],
+    "skills": [],
+    "prompts": [],
+    "themes": [],
+    "changelogPath": ""
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  }
+}

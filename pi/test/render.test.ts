@@ -1,0 +1,116 @@
+// coralline for pi: renderer tests. Run: node --test pi/test/
+// The golden test renders the same config and values through statusline.sh and
+// render.ts and requires byte-identical rows, across every theme and look.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { loadConf, parseDump, resolveConf } from "../config.ts";
+import { clean, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
+
+const REPO = resolve(import.meta.dirname, "../..");
+
+test("formatters match the bash helpers", () => {
+  assert.equal(fmtTok(999), "999");
+  assert.equal(fmtTok(1234), "1.2k");
+  assert.equal(fmtTok(1234567), "1.2M");
+  assert.equal(fmtCountdown(100, 100), "now");
+  assert.equal(fmtCountdown(100 + 2 * 86400 + 5 * 3600 + 59, 100), "2d05h");
+  assert.equal(fmtCountdown(100 + 3 * 3600 + 7 * 60, 100), "3h07m");
+  assert.equal(fmtCountdown(100 + 59, 100), "0m");
+  assert.equal(fmtDuration(5432100), "1h30m");
+  assert.equal(fmtDuration(59999), "59s");
+  assert.equal(round0(62.5), 62);
+  assert.equal(round0(63.5), 64);
+  assert.equal(round0(41.2), 41);
+  assert.equal(trunc("feature-branch-name", 9), "feat…name");
+  assert.equal(textWidth("\x1b[1m中文ab\x1b[0m"), 6);
+  assert.equal(clean("a\x1b[31mb\x07c\x9b"), "a[31mbc");
+});
+
+test("git status parser", () => {
+  const g = parseGitStatus("# branch.oid abcdef1234\n# branch.head main\n# branch.ab +2 -1\n1 M. N... 100644 100644 100644 a b f\n? new\n");
+  assert.deepEqual(g, { branch: "main", marks: "+?", ab: "⇡2⇣1" });
+  assert.equal(parseGitStatus("# branch.oid abcdef1234\n# branch.head (detached)\n")?.branch, "abcdef1");
+  assert.equal(parseGitStatus(""), undefined);
+});
+
+test("config normalization mirrors statusline.sh", () => {
+  assert.deepEqual(parseDump("VL_A=1\0VL_B=x=y\0"), { VL_A: "1", VL_B: "x=y" });
+  const c = resolveConf({ VL_STYLE: "classic", VL_ASCII: "1", VL_BAR_WIDTH: "99", VL_WARN_PCT: "90", VL_HOT_PCT: "10" });
+  assert.equal(c.VL_STYLE, "lean");
+  assert.equal(c.VL_LEAN_BG, "238");
+  assert.equal(c.VL_BAR_FILL, "#");
+  assert.equal(c.VL_BAR_WIDTH, "5");
+  assert.deepEqual([c.VL_WARN_PCT, c.VL_HOT_PCT], ["50", "75"]);
+});
+
+test("unknown segments and missing data render nothing", () => {
+  const c = resolveConf({ VL_SEGMENTS: "cache toks burn nope __proto__ constructor" });
+  assert.deepEqual(render(c, { now: 0, width: 80, home: "/h", cwd: "/h/x" }), []);
+});
+
+test("terminal escapes in names are stripped", () => {
+  const c = resolveConf({ VL_SEGMENTS: "dir model" });
+  const [row] = render(c, { now: 0, width: 0, home: "/h", cwd: "/h/evil\x1b]0;pwn\x07", model: "M\x1b[2J" });
+  assert.ok(!row.includes("\x1b]0;") && !row.includes("\x07") && !row.includes("\x1b[2J"));
+});
+
+// ── Golden: statusline.sh vs render.ts ─────────────────────────────────────
+const SEGS = "dir model effort ctx limit5h limit7d cost duration";
+const now = Math.floor(Date.now() / 1000);
+const five = now + 3 * 3600 + 30, seven = now + 2 * 86400 + 5 * 3600 + 30;
+
+function bashRows(conf: string, cwd: string, home: string, columns?: number): string[] {
+  const payload = {
+    session_id: "golden", cwd, workspace: { current_dir: cwd },
+    model: { display_name: "Claude Fable 5" }, effort: { level: "medium" },
+    context_window: { used_percentage: 62.5, total_input_tokens: 1234567, total_output_tokens: 45678,
+      current_usage: { cache_read_input_tokens: 98765, cache_creation_input_tokens: 4321 } },
+    rate_limits: { five_hour: { used_percentage: 41.2, resets_at: five }, seven_day: { used_percentage: 78.9, resets_at: seven } },
+    cost: { total_cost_usd: 1.2345, total_duration_ms: 5432100 },
+  };
+  const out = execFileSync("bash", [join(REPO, "statusline.sh")], {
+    input: JSON.stringify(payload), cwd: home,
+    env: { PATH: process.env.PATH, HOME: home, CORALLINE_CONFIG: conf, CORALLINE_NO_SAMPLE: "1",
+      ...(columns ? { COLUMNS: String(columns) } : {}) },
+  }).toString();
+  return out.split("\n").filter(Boolean);
+}
+
+test("golden parity with statusline.sh across themes and looks", async () => {
+  const home = mkdtempSync(join(tmpdir(), "coralline-pi-"));
+  const cwd = join(home, "proj", "a", "b", "c", "d");
+  mkdirSync(cwd, { recursive: true });
+  const themes = readdirSync(join(REPO, "themes")).filter((f) => f.endsWith(".conf"));
+  assert.ok(themes.length >= 10);
+  const looks = [
+    { style: "pill", ascii: "0", layout: "fixed", columns: 0 },
+    { style: "lean", ascii: "0", layout: "fixed", columns: 0 },
+    { style: "classic", ascii: "0", layout: "fixed", columns: 0 },
+    { style: "pill", ascii: "1", layout: "fixed", columns: 0 },
+    { style: "pill", ascii: "0", layout: "auto", columns: 70 },
+    { style: "lean", ascii: "0", layout: "auto", columns: 60 },
+  ];
+  const saved = process.env.CORALLINE_CONFIG;
+  try {
+    for (const theme of themes) for (const l of looks) {
+      const conf = join(home, `${theme}-${l.style}-${l.ascii}-${l.layout}.conf`);
+      writeFileSync(conf, `. "${join(REPO, "themes", theme)}"\nVL_STYLE="${l.style}"\nVL_ASCII=${l.ascii}\nVL_LAYOUT="${l.layout}"\nVL_SEGMENTS="${SEGS}"\nVL_LEAN_SEP="·"\n`);
+      process.env.CORALLINE_CONFIG = conf;
+      const c = await loadConf();
+      const ts = render(c, {
+        now, width: l.columns, home, cwd, model: "Claude Fable 5", effort: "medium", ctxPct: 62.5,
+        tok: { input: 1234567, output: 45678, cacheRead: 98765, cacheWrite: 4321 },
+        cost: 1.2345, durationMs: 5432100,
+        five: { pct: 41.2, resetsAt: five }, seven: { pct: 78.9, resetsAt: seven },
+      });
+      assert.deepEqual(ts, bashRows(conf, cwd, home, l.columns), `${theme} ${JSON.stringify(l)}`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CORALLINE_CONFIG; else process.env.CORALLINE_CONFIG = saved;
+  }
+});
