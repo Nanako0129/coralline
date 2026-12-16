@@ -53,6 +53,8 @@ export default function coralline(pi: ExtensionAPI) {
   // keyed by provider/model (each model has its own cache). toks: first streamed delta
   // of the response in flight, and the last measured rate.
   let liveTouch = { key: "", t: 0 };
+  // provider/model keys that have reported a reasoning count above 0: their 0 is a real 0.
+  const countsReasoning = new Set<string>();
   // A "warm" decision only starts the warming request; pi persists a cache_warm usage
   // entry once it succeeds, with no extension event for it. Between the two, the ticker
   // re-reads the session (refresh) until that entry lands or 60 s pass.
@@ -63,6 +65,8 @@ export default function coralline(pi: ExtensionAPI) {
   let reqStart = 0;
   let respStart = 0;          // the request that produced the response in flight
   let sawThinking = false;    // its reasoning streamed as thinking deltas
+  let toolOpened = false;     // its first delta was a tool call's
+  let deltas = 0;             // its streamed *_delta events
   let toksFloor = false;      // toks is a lower bound (prefill-inclusive), drawn with ≥
   let ttft: number | undefined;
   let provider: string | undefined;
@@ -127,6 +131,7 @@ export default function coralline(pi: ExtensionAPI) {
     for (const e of ctx.sessionManager.getEntries() as any[]) {
       const u = e.type === "message" && e.message?.role === "assistant" ? e.message.usage : undefined;
       if (!u) continue;
+      if (u.reasoning > 0) countsReasoning.add(`${e.message.provider}/${e.message.model}`);
       cr += u.cacheRead || 0;
       all += (u.cacheRead || 0) + (u.cacheWrite || 0) + (u.input || 0);
       // A stored response carries its request start; message_end below records the real
@@ -224,17 +229,20 @@ export default function coralline(pi: ExtensionAPI) {
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
   });
-  // Decode rate: first streamed delta to message_end, over the response's output tokens.
-  // Streaming handlers stay O(1): they only stamp times.
+  // Decode rate: see decodeRate. Streaming handlers stay O(1): they only stamp times.
   // TTFT: the provider request leaving (each retry restarts it) to the first delta.
   on("before_provider_request", () => { reqStart = Date.now(); });
-  on("message_start", () => { firstDelta = 0; sawThinking = false; });
+  on("message_start", () => { firstDelta = deltas = 0; sawThinking = toolOpened = false; });
   pi.on("message_update", async (e) => {
     if (!live || e.message.role !== "assistant") return;
     const t = e.assistantMessageEvent.type;
+    if (!t.endsWith("_delta")) return;
+    const now = Date.now();
+    deltas++;
     if (t === "thinking_delta") sawThinking = true;
-    if (!firstDelta && t.endsWith("_delta")) {
-      firstDelta = Date.now();
+    if (!firstDelta) {
+      firstDelta = now;
+      toolOpened = t === "toolcall_delta";
       respStart = reqStart;
       if (reqStart && firstDelta >= reqStart) ttft = firstDelta - reqStart;
       reqStart = 0;
@@ -244,13 +252,17 @@ export default function coralline(pi: ExtensionAPI) {
     if (!live || e.message.role !== "assistant") return;
     const end = Date.now(), usage = (e.message as any).usage;
     const hidden = !sawThinking && !!ctx.model?.reasoning && pi.getThinkingLevel() !== "off";
-    // A response with nothing measurable (a request that failed before streaming) clears
-    // the rate rather than leaving the previous response's as the latest.
-    const r = decodeRate(usage?.output, usage?.reasoning, hidden, firstDelta, respStart, end);
-    toks = r?.toks; toksFloor = !!r?.floor;
+    const mkey = `${(e.message as any).provider}/${(e.message as any).model}`;
+    if (usage?.reasoning > 0) countsReasoning.add(mkey);
+    const r = decodeRate({ out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
+      hidden, toolOpened, deltas, firstDelta, respStart, end });
+    // A request that failed before streaming clears the rate rather than leaving the previous
+    // response's as the latest; a response too short to time (one delta) keeps it.
+    if (r) { toks = r.toks; toksFloor = r.floor; }
+    else if (!firstDelta) { toks = undefined; toksFloor = false; }
     if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
-    if (prompted(usage)) liveTouch = { key: `${(e.message as any).provider}/${(e.message as any).model}`, t: end };
+    if (prompted(usage)) liveTouch = { key: mkey, t: end };
     refresh(ctx);
   });
   // A warming refresh keeps the cache alive once it succeeds (see warmCtx). ponytail: pi's

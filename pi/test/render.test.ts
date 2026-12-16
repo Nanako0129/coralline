@@ -307,16 +307,31 @@ test("cache without a known lifetime draws no countdown or cold; toks matches se
   assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 416.4, toksFloor: true })[0].includes(`\x1b[38;5;114m ≥416 \x1b[38;5;245mtok/s `));
 });
 
-test("decodeRate: hidden reasoning never inflates tok/s", () => {
-  // 1000 output tokens; request at 0, first delta at 700 (prefill 100 + 600 hidden reasoning), end at 1100.
-  assert.deepEqual(decodeRate(1000, undefined, false, 700, 0, 1100), { toks: 2500, floor: false });   // reasoning streamed: delta opens decode
-  assert.deepEqual(decodeRate(1000, 0, true, 700, 100, 1100), { toks: 1000, floor: true });           // 0 is pi's "not reported": floor
-  assert.deepEqual(decodeRate(1000, 0, false, 700, 100, 1100), { toks: 2500, floor: false });          // reasoning streamed: 0 is harmless
-  assert.deepEqual(decodeRate(1000, 600, true, 700, 0, 1100), { toks: 1000, floor: false });          // breakdown: visible tokens only
-  assert.deepEqual(decodeRate(1000, undefined, true, 700, 100, 1100), { toks: 1000, floor: true });     // no breakdown: whole request, ≥
-  assert.deepEqual(decodeRate(1000, 1000, true, 700, 100, 1100), { toks: 1000, floor: true });          // reasoning == output: not usable
-  assert.equal(decodeRate(1000, undefined, true, 700, 0, 1100), undefined);                           // no request stamp: nothing measurable
-  assert.equal(decodeRate(0, undefined, false, 700, 0, 1100), undefined);
-  assert.equal(decodeRate(1000, undefined, false, 0, 0, 1100), undefined);
-  assert.equal(decodeRate(1000, undefined, false, 700, 0, 701), undefined);
+test("decodeRate: hidden reasoning and tool-call bursts never inflate tok/s", () => {
+  // Request at 100, first delta at 700, end at 1100; 1000 output tokens.
+  const base = { out: 1000, reasoning: undefined as unknown, countsReasoning: false, hidden: false, toolOpened: false, deltas: 50, firstDelta: 700, respStart: 100, end: 1100 };
+  const rate = (o: Partial<typeof base>) => decodeRate({ ...base, ...o });
+  assert.deepEqual(rate({}), { toks: 2500, floor: false });                                   // first delta to end, all output
+  assert.deepEqual(rate({ reasoning: 0 }), { toks: 2500, floor: false });                     // reasoning streamed: 0 is harmless
+  // Measured live through BazaarLink: thinking streamed 9159-9905 ms, a 299 ms pause, then
+  // 95 tool-call tokens at 10204-10205 ms; the pause is the arguments' generation.
+  assert.deepEqual(rate({ out: 235, reasoning: 140, firstDelta: 9159, end: 10312 }), { toks: (235 * 1000) / 1153, floor: false });
+  // A response the tool-call burst opens has no window: whole-request floor.
+  assert.deepEqual(rate({ toolOpened: true }), { toks: 1000, floor: true });
+  // Hidden reasoning: subtract a reported count; 0 is pi's "not sent", so floor.
+  assert.deepEqual(rate({ hidden: true, reasoning: 600 }), { toks: 1000, floor: false });
+  assert.deepEqual(rate({ hidden: true, reasoning: 0 }), { toks: 1000, floor: true });
+  // ...unless this model has reported counts before: then the model did not reason (live:
+  // 216 text tokens in 73 deltas over 1247 ms, after earlier responses reported 54 and 4).
+  assert.deepEqual(rate({ hidden: true, reasoning: 0, countsReasoning: true }), { toks: 2500, floor: false });
+  assert.deepEqual(rate({ hidden: true, reasoning: 0, countsReasoning: true, toolOpened: true }), { toks: 1000, floor: true });
+  assert.deepEqual(rate({ hidden: true }), { toks: 1000, floor: true });
+  assert.deepEqual(rate({ hidden: true, reasoning: 1000 }), { toks: 1000, floor: true });     // reasoning == output: not usable
+  // Nothing to time.
+  assert.equal(rate({ hidden: true, respStart: 0 }), undefined);                               // no request stamp
+  assert.equal(rate({ toolOpened: true, respStart: 0 }), undefined);
+  assert.equal(rate({ deltas: 1 }), undefined);                                                // one delta: no span
+  assert.equal(rate({ out: 0 }), undefined);
+  assert.equal(rate({ firstDelta: 0 }), undefined);
+  assert.equal(rate({ end: 701, respStart: 0 }), undefined);
 });

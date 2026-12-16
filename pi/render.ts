@@ -153,18 +153,35 @@ function limitPill(label: string, w: Window | undefined, bgc: string, c: Conf, n
   return { bg: bgc, txt: `${fg(pctFg(v, c))} ${w.label ?? label} ${makeBar(v, c)} ${v}% ${rst} ` };
 }
 
-// Decode rate of one response, in tok/s. output counts reasoning tokens. When the reasoning
-// streamed (or the model does not reason) the first delta opens the decode window. When it
-// ran hidden (an OpenAI-style or proxied stream) the first delta comes after it: subtract
-// the reasoning tokens if the provider reports them, else time the whole request from
-// respStart and mark the rate a floor (drawn with ≥). undefined = nothing measurable.
-export function decodeRate(out: unknown, reasoning: unknown, hidden: boolean, firstDelta: number, respStart: number, end: number): { toks: number; floor: boolean } | undefined {
-  if (!firstDelta || typeof out !== "number" || !(out > 0) || end - firstDelta < 2) return;
-  // pi's OpenAI-completions adapter reports reasoning 0 when the provider sends no count,
-  // so under hidden reasoning a 0 proves nothing and takes the whole-request floor.
-  if (!hidden) return { toks: (out * 1000) / (end - firstDelta), floor: false };
-  if (typeof reasoning === "number" && reasoning > 0 && reasoning < out) return { toks: ((out - reasoning) * 1000) / (end - firstDelta), floor: false };
-  if (respStart && end - respStart >= 2) return { toks: (out * 1000) / (end - respStart), floor: true };
+// One response's stream as pi/index.ts stamps it (epoch ms, 0 = never).
+export interface Stream {
+  out: unknown;           // usage.output: reasoning tokens included
+  reasoning: unknown;     // usage.reasoning: pi's OpenAI-completions adapter reports 0 for "not sent"
+  countsReasoning: boolean;   // this provider/model has reported a count above 0: its 0 is real
+  hidden: boolean;        // a reasoning model whose thinking did not stream
+  toolOpened: boolean;    // the first delta was a tool call's
+  deltas: number;         // streamed *_delta events
+  firstDelta: number;     // the first of them: the decode window opens
+  respStart: number;      // the provider request that produced the response
+  end: number;            // message_end
+}
+
+// Decode rate of one response, in tok/s, or undefined when it cannot be timed (no stream,
+// or a single delta). Normally all output over the first delta to the end. Tool-call
+// arguments can be buffered and land in one burst (BazaarLink: 95 tokens within 1 ms, after
+// a 299 ms pause in which they were generated): after streamed text or thinking that pause
+// sits inside the window, but a response the burst opens has no window, so it takes the
+// floor. Under hidden reasoning the first delta comes after the reasoning: subtract a
+// reported count, and trust a 0 only from a model known to report counts (see
+// Stream.reasoning). The floor is the whole request from respStart, drawn with ≥.
+export function decodeRate(s: Stream): { toks: number; floor: boolean } | undefined {
+  const out = s.out, r = s.reasoning, w = s.end - s.firstDelta;
+  if (!s.firstDelta || typeof out !== "number" || !(out > 0) || s.deltas < 2) return;
+  if (w >= 2 && !s.toolOpened) {
+    if (!s.hidden || (r === 0 && s.countsReasoning)) return { toks: (out * 1000) / w, floor: false };
+    if (typeof r === "number" && r > 0 && r < out) return { toks: ((out - r) * 1000) / w, floor: false };
+  }
+  if (s.respStart && s.end - s.respStart >= 2) return { toks: (out * 1000) / (s.end - s.respStart), floor: true };
 }
 
 const SEGS: Record<string, SegFn> = {
