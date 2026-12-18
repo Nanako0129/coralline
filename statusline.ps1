@@ -421,11 +421,11 @@ function Decode-ShellWord([string]$Text, [bool]$PathContext) {
     if ($i -lt $Text.Length -and $Text[$i] -ne '#') { return [pscustomobject]@{ Success = $false; Value = '' } }
 
     try { $value = $StrictUtf8.GetString($bytes.ToArray()) } catch { return [pscustomobject]@{ Success = $false; Value = '' } }
-    if ($PathContext -and $value.StartsWith('~', [System.StringComparison]::Ordinal)) {
+    if ($PathContext -and $Text.StartsWith('~', [System.StringComparison]::Ordinal) -and $value.StartsWith('~', [System.StringComparison]::Ordinal)) {
         if ($value -eq '~') { $value = $HomeDir }
         elseif ($value.StartsWith('~/', [System.StringComparison]::Ordinal) -or $value.StartsWith('~\', [System.StringComparison]::Ordinal)) {
             $value = $HomeDir.TrimEnd('\', '/') + $value.Substring(1)
-        } else { return [pscustomobject]@{ Success = $false; Value = '' } }
+        }
     }
     return [pscustomobject]@{ Success = $true; Value = $value }
 }
