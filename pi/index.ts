@@ -15,7 +15,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { loadConf, resolveConf, type Conf } from "./config.ts";
 import { createQuota } from "./quota.ts";
-import { decodeRate, parseGitStatus, render, renderSubRows, words, type State, type SubTask } from "./render.ts";
+import { nextToks, parseGitStatus, render, renderSubRows, words, type State, type SubTask } from "./render.ts";
 
 // Walk up from dir for the first non-empty pin file (statusline.sh runtime_node/_python).
 function pinFile(dir: string, names: string[]): string | undefined {
@@ -340,6 +340,7 @@ export default function coralline(pi: ExtensionAPI) {
     conf = await loadConf();
     subCtx = ctx;
     subTasks = []; st.subagents = undefined; childCost = undefined;
+    toks = ttft = undefined;   // a kept rate belongs to the session (and model) that measured it
     readFleet();
     readCost();
     if (ticker) clearInterval(ticker);
@@ -348,7 +349,7 @@ export default function coralline(pi: ExtensionAPI) {
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
   });
-  on("model_select", (ctx) => { refresh(ctx); quota.refresh(ctx, conf.VL_PI_QUOTA === "1"); });
+  on("model_select", (ctx) => { toks = undefined; refresh(ctx); quota.refresh(ctx, conf.VL_PI_QUOTA === "1"); });
   on("thinking_level_select", refresh);
   on("turn_end", refresh);
   on("session_compact", refresh);
@@ -364,7 +365,7 @@ export default function coralline(pi: ExtensionAPI) {
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
   });
-  // Decode rate: see decodeRate. Streaming handlers stay O(1): they only stamp times.
+  // Decode rate: see decodeRate and nextToks. Streaming handlers stay O(1): they only stamp times.
   // TTFT: the provider request leaving (each retry restarts it) to the first delta.
   on("before_provider_request", () => { reqStart = Date.now(); });
   on("message_start", () => { firstDelta = deltas = 0; sawThinking = toolOpened = false; });
@@ -389,14 +390,8 @@ export default function coralline(pi: ExtensionAPI) {
     const hidden = !sawThinking && !!ctx.model?.reasoning && pi.getThinkingLevel() !== "off";
     const mkey = `${(e.message as any).provider}/${(e.message as any).model}`;
     if (usage?.reasoning > 0) countsReasoning.add(mkey);
-    const r = decodeRate({ out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
+    toks = nextToks(toks, { out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
       hidden, toolOpened, deltas, firstDelta, respStart, end });
-    // A response with no output to time (it failed before streaming, or was aborted before
-    // reporting usage) clears the rate rather than leaving the previous response's as the
-    // latest; a positive output that cannot be timed (one delta, a flush, a tool-call
-    // burst) keeps the last measured rate.
-    if (r) toks = r;
-    else if (!firstDelta || !(usage?.output > 0)) toks = undefined;
     if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
     if (prompted(usage)) liveTouch.set(mkey, end);

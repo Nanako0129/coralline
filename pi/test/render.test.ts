@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
 import type { SubTask } from "../render.ts";
-import { clean, decodeRate, fixedEven, modelShort, renderSubRows, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
+import { clean, decodeRate, fixedEven, modelShort, nextToks, renderSubRows, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
 
 const REPO = resolve(import.meta.dirname, "../..");
 
@@ -398,5 +398,12 @@ test("decodeRate: hidden reasoning, tool-call bursts and flushes are not timed",
   // The reported symptom, measured 2026-12-19 through BazaarLink: after a 13 s tool the
   // short reply (67 tokens, 270 ms of stream after a 2267 ms wait) used to read ≥26 tok/s
   // between 275 tok/s readings. It is not timed, so the footer keeps the last real rate.
+  const reply = { ...base, out: 67, reasoning: 38, countsReasoning: true, firstDelta: 2267, end: 2537, respStart: 1 };
+  assert.equal(nextToks(275, reply), 275);
+  assert.equal(nextToks(275, base), 2500);                                                    // timed: its own rate
+  assert.equal(nextToks(undefined, reply), undefined);                                         // nothing measured yet: hidden
+  assert.equal(nextToks(275, { ...base, deltas: 1 }), 275);                                    // one delta: keep
+  assert.equal(nextToks(275, { ...base, firstDelta: 0 }), undefined);                          // nothing streamed: clear
+  assert.equal(nextToks(275, { ...base, out: 0 }), undefined);                                 // no output reported: clear
   assert.equal(rate({ out: 67, reasoning: 38, countsReasoning: true, firstDelta: 2267, end: 2537, respStart: 1 }), undefined);
 });

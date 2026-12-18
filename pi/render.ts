@@ -27,7 +27,7 @@ export interface State {
   seven?: Window;
   cacheHit?: number;           // session prompt-cache hit ratio, 0..100
   cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
-  toks?: number;               // output tokens per second of the last response (decode)
+  toks?: number;               // decode rate, tok/s, of the last response that could be timed
   ttft?: number;               // ms from the request leaving to its first streamed token
   balance?: number;            // API credit left in USD (pi quota adapters that report one)
   subagents?: number;          // subagents running now (pi-subagents' fleet)
@@ -196,7 +196,7 @@ const FLUSH_RATIO = 4;
 // and trust a 0 only from a model known to report counts (see Stream.reasoning).
 // No whole-request fallback: that rate is output over a near-fixed 2-15 s wait, so it
 // tracks the reply's length, and short replies after long tools read far below the decode
-// rate (measured 2026-12-19: ≥13 to ≥35 between 280 tok/s readings). The caller keeps the
+// rate (measured 2026-12-19: ≥13 to ≥35 between 280 tok/s readings). nextToks keeps the
 // last measured rate instead.
 export function decodeRate(s: Stream): number | undefined {
   const out = s.out, r = s.reasoning, w = s.end - s.firstDelta;
@@ -204,6 +204,13 @@ export function decodeRate(s: Stream): number | undefined {
   if (s.respStart > 0 && s.firstDelta - s.respStart > FLUSH_RATIO * w) return;
   if (!s.hidden || (r === 0 && s.countsReasoning)) return (out * 1000) / w;
   if (typeof r === "number" && r > 0 && r < out) return ((out - r) * 1000) / w;
+}
+
+// The rate to show after a response closes: its own when timed; the previous one when it
+// streamed output that cannot be timed; none when it produced nothing to time (it failed
+// before streaming, or was aborted before reporting usage).
+export function nextToks(prev: number | undefined, s: Stream): number | undefined {
+  return decodeRate(s) ?? (s.firstDelta && typeof s.out === "number" && s.out > 0 ? prev : undefined);
 }
 
 const SEGS: Record<string, SegFn> = {
