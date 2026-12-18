@@ -211,7 +211,8 @@ export function decodeRate(s: Stream): { toks: number; floor: boolean } | undefi
 const SEGS: Record<string, SegFn> = {
   dir(c, s) {
     if (!s.cwd) return;
-    return { bg: c.VL_BG_DIR, txt: `${BOLD}${fg(c.VL_FG_TEXT)} ${clean(shortDir(s.cwd, s.home, +c.VL_PATH_DEPTH))} ${NORM}` };
+    const dhome = (c.VL_DISPLAY_HOME || s.home).replace(/\/+$/, "");
+    return { bg: c.VL_BG_DIR, txt: `${BOLD}${fg(c.VL_FG_TEXT)} ${clean(shortDir(s.cwd, dhome, +c.VL_PATH_DEPTH))} ${NORM}` };
   },
   project(c, s, row) {
     if (!s.git?.root) return row.includes("dir") ? undefined : SEGS.dir(c, s, row);
@@ -234,8 +235,9 @@ const SEGS: Record<string, SegFn> = {
     if (typeof s.ctxPct !== "number" || !Number.isFinite(s.ctxPct)) return;
     const ci = round0(s.ctxPct);
     const t = s.tok ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const cachePart = c.VL_CTX_CACHE_TOKENS === "0" ? "" : ` cr:${fmtTok(t.cacheRead)} cw:${fmtTok(t.cacheWrite)}`;
     return { bg: c.VL_BG_CTX,
-      txt: `${fg(pctFg(ci, c))} ${c.VL_CTX_GLYPH} ${makeBar(ci, c)} ${ci}% ${fg(c.VL_FG_DIM)}↑${fmtTok(t.input)} ↓${fmtTok(t.output)} cr:${fmtTok(t.cacheRead)} cw:${fmtTok(t.cacheWrite)} ` };
+      txt: `${fg(pctFg(ci, c))} ${c.VL_CTX_GLYPH} ${makeBar(ci, c)} ${ci}% ${fg(c.VL_FG_DIM)}↑${fmtTok(t.input)} ↓${fmtTok(t.output)}${cachePart} ` };
   },
   limit5h: (c, s) => limitPill("5h", s.five, c.VL_BG_5H, c, s.now),
   limit7d: (c, s) => limitPill("7d", s.seven, c.VL_BG_7D, c, s.now),

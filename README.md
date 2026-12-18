@@ -248,8 +248,10 @@ Bash reads `~/.claude/coralline.conf`; the native renderer can read the same fil
 | `VL_BAR_FILL` / `VL_BAR_EMPTY` | `▰` / `▱` | gauge glyphs |
 | `VL_CTX_GLYPH` / `VL_PROJECT_GLYPH` / `VL_CACHE_GLYPH` | `⬡` / `⬢` / `⛁` | context, project, and cache glyphs |
 | `VL_PATH_DEPTH` / `VL_NAME_MAX` | `4` / `0` | path collapsing and optional name truncation |
+| `VL_DISPLAY_HOME` | `""` | shorten this directory prefix to `~` in `dir` instead of `$HOME` (useful under isolated profile homes) |
 | `VL_COST_DECIMALS` | `2` | cost precision |
 | `VL_CTX_ALWAYS_SHOW` / `VL_COST_ALWAYS_SHOW` | `0` / `0` | show valid missing/empty context or cost as zero |
+| `VL_CTX_CACHE_TOKENS` | `1` | set to `0` to hide `cr:` / `cw:` cache token counts in the `ctx` pill |
 | `VL_WARN_PCT` / `VL_HOT_PCT` | `50` / `75` | gauge color thresholds |
 | `VL_ASCII` | `0` | disable Nerd Font glyphs when `1` |
 | `VL_RUNTIME_PROBE` | `0` | let `node` and `python` probe `PATH` when no pin exists; adds forks per render |

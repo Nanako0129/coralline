@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   WIN-01 plus WIN-02 state regression and differential tests for statusline.ps1.
 
@@ -3594,6 +3594,19 @@ fi
     $agyCostBash = Invoke-BashStatusline (New-AgyPayload 'Gemini 4 Neon (High)' $agyGemini) $agyCostConfig @{}
     Check 'agy shows no cost under VL_COST_ALWAYS_SHOW' (-not (Plain $agyCostPs.Stdout).Contains('$'))
     Check-Exact 'agy cost parity' $agyCostPs $agyCostBash
+    $ctxNoCacheConfig = New-Config 'ctx-no-cache' @('VL_SEGMENTS=ctx', 'VL_CLOCK=off', 'VL_CTX_CACHE_TOKENS=0')
+    $ctxPayloadJson = '{"context_window":{"used_percentage":25,"total_input_tokens":12000,"total_output_tokens":3000,"current_usage":{"cache_read_input_tokens":9000,"cache_creation_input_tokens":1000}}}'
+    $ctxPs = Invoke-Statusline $ctxPayloadJson $ctxNoCacheConfig @{} '' 8000
+    $ctxBash = Invoke-BashStatusline $ctxPayloadJson $ctxNoCacheConfig @{}
+    Check 'VL_CTX_CACHE_TOKENS=0 hides cr:/cw:' (-not (Plain $ctxPs.Stdout).Contains('cr:'))
+    Check-Exact 'VL_CTX_CACHE_TOKENS=0 parity' $ctxPs $ctxBash
+    $dispHomeConfig = New-Config 'display-home' @('VL_SEGMENTS=dir', 'VL_CLOCK=off', 'VL_DISPLAY_HOME=/Users/alice/')
+    foreach ($dhCwd in @('/Users/alice/repo', '/Users/alice', '/Users/alice2/repo')) {
+        $dhJson = '{"cwd":"' + $dhCwd + '","workspace":{"current_dir":"' + $dhCwd + '"}}'
+        $dhPs = Invoke-Statusline $dhJson $dispHomeConfig @{} '' 8000
+        $dhBash = Invoke-BashStatusline $dhJson $dispHomeConfig @{}
+        Check-Exact ('VL_DISPLAY_HOME ' + $dhCwd + ' parity') $dhPs $dhBash
+    }
     foreach ($costCase in @(
         [pscustomobject]@{ Name='total_usd number'; Cost='{"total_usd":0.4217,"subagent_usd":0.1,"estimated":true}'; Want='$0.42' },
         [pscustomobject]@{ Name='total_usd string'; Cost='{"total_usd":"0.5"}'; Want='$0.50' },

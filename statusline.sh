@@ -63,9 +63,11 @@ VL_CACHE_GLYPH="⛁"              # glyph for the cache segment
 VL_CLOCK="12h"                  # 12h | 24h | off
 VL_CLOCK_SECONDS=1
 VL_PATH_DEPTH=4                 # collapse paths deeper than this
+VL_DISPLAY_HOME=""              # dir segment: shorten this path prefix to ~ instead of $HOME (empty = $HOME)
 VL_NAME_MAX=0                   # max chars for project/git names before … truncation (0 = off)
 VL_COST_DECIMALS=2
 VL_CTX_ALWAYS_SHOW=0            # 1 = show an empty valid context window as 0%
+VL_CTX_CACHE_TOKENS=1           # 0 = hide cr:/cw: cache token counts in the ctx pill
 VL_COST_ALWAYS_SHOW=0            # 1 = show a missing valid cost as $0.00
 VL_WARN_PCT=50                  # percentage thresholds for bar colors
 VL_HOT_PCT=75
@@ -1744,7 +1746,13 @@ seg_project() {  # repo-root name in a repo; falls back to dir outside one (unle
 
 seg_dir() {  # current directory, long paths collapsed to ~/a/…/z
   [ -n "$cwd" ] || return 0
-  local tilde='~'; local short="${cwd/#"$HOME"/$tilde}" n last
+  local dhome="${VL_DISPLAY_HOME:-$HOME}" short="$cwd" n last
+  while [ "${#dhome}" -gt 1 ] && [ "${dhome%/}" != "$dhome" ]; do dhome="${dhome%/}"; done
+  if [ -n "$dhome" ] && [ "$dhome" != "/" ]; then
+    if [ "$cwd" = "$dhome" ]; then short="~"
+    elif [ "${cwd#"$dhome/"}" != "$cwd" ]; then short="~/${cwd#"$dhome/"}"
+    fi
+  fi
   # set -f: the split must not glob, or a directory named "a*" is replaced by
   # whatever matches it in the render's working directory
   local IFS='/' nog=0
@@ -1799,9 +1807,13 @@ seg_ctx() {  # context-window gauge with input/output/cache token counts
   fg "$VL_FG_DIM";  fgd="$_FG"
   fmt_tok "$tok_in"; ti="$_TOK"
   fmt_tok "$tok_out"; to="$_TOK"
-  fmt_tok "$tok_cr"; tcr="$_TOK"
-  fmt_tok "$tok_cw"; tcw="$_TOK"
-  push "$VL_BG_CTX" "${fgc} ${VL_CTX_GLYPH} ${_BAR} ${ci}% ${fgd}↑${ti} ↓${to} cr:${tcr} cw:${tcw} "
+  if [ "$VL_CTX_CACHE_TOKENS" = "0" ]; then
+    push "$VL_BG_CTX" "${fgc} ${VL_CTX_GLYPH} ${_BAR} ${ci}% ${fgd}↑${ti} ↓${to} "
+  else
+    fmt_tok "$tok_cr"; tcr="$_TOK"
+    fmt_tok "$tok_cw"; tcw="$_TOK"
+    push "$VL_BG_CTX" "${fgc} ${VL_CTX_GLYPH} ${_BAR} ${ci}% ${fgd}↑${ti} ↓${to} cr:${tcr} cw:${tcw} "
+  fi
 }
 
 seg_cache() {  # prompt-cache hit ratio, and the countdown to the cache expiring

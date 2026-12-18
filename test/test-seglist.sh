@@ -101,4 +101,19 @@ if [ "$(id -u)" != 0 ] && [ "$GLOBDIRS" = 1 ]; then   # chmod does not block wri
   check "a float dir that cannot be created leaves stderr empty" "" "$(cat "$TMP/err")"
 fi
 
+# ── VL_DISPLAY_HOME & VL_CTX_CACHE_TOKENS ─────────────────────────────────────
+printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="dir"\nVL_DISPLAY_HOME="/Users/alice/"\n' > "$TMP/conf"
+check "VL_DISPLAY_HOME shortens matching subdir"       " ~/repo "            "$(render "/Users/alice/repo")"
+check "VL_DISPLAY_HOME shortens exact dir"             " ~ "                 "$(render "/Users/alice")"
+check "VL_DISPLAY_HOME keeps sibling prefix intact"    " /Users/alice2/repo " "$(render "/Users/alice2/repo")"
+
+printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="ctx"\nVL_CTX_CACHE_TOKENS=0\n' > "$TMP/ctx0.conf"
+printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="ctx"\n' > "$TMP/ctx1.conf"
+ctx_payload='{"context_window":{"used_percentage":25,"total_input_tokens":12000,"total_output_tokens":3000,"current_usage":{"cache_read_input_tokens":9000,"cache_creation_input_tokens":1000}}}'
+ctx0=$(printf '%s' "$ctx_payload" | CORALLINE_CONFIG="$TMP/ctx0.conf" COLUMNS=200 "$BASH" "$SCRIPT" | plain)
+ctx1=$(printf '%s' "$ctx_payload" | CORALLINE_CONFIG="$TMP/ctx1.conf" COLUMNS=200 "$BASH" "$SCRIPT" | plain)
+check "VL_CTX_CACHE_TOKENS=0 hides cr:/cw:"   no  "$(has 'cr:' "$ctx0")"
+check "VL_CTX_CACHE_TOKENS=0 keeps ↑/↓"       yes "$(has '↑12.0k ↓3.0k' "$ctx0")"
+check "default ctx keeps cr:/cw:"             yes "$(has 'cr:9.0k cw:1.0k' "$ctx1")"
+
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo "SOME FAILED"; exit 1; }
