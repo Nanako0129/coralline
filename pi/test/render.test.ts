@@ -414,3 +414,16 @@ test("decodeRate: hidden reasoning, tool-call bursts and flushes are not timed",
   assert.equal(nextToks(real, { ...base, out: 0 }), undefined);                                // no output reported: clear
   assert.equal(rate({ out: 67, reasoning: 38, countsReasoning: true, firstDelta: 2267, end: 2537, respStart: 1 }), undefined);
 });
+
+test("VL_CTX_CACHE_TOKENS=0 and VL_DISPLAY_HOME match statusline.sh", () => {
+  const c0 = resolveConf({ VL_SEGMENTS: "dir ctx", VL_CLOCK: "off", VL_ASCII: "1", VL_CTX_CACHE_TOKENS: "0", VL_DISPLAY_HOME: "/Users/alice/" });
+  const row = render(c0, {
+    now: 0, width: 0, home: "/profile/home", cwd: "/Users/alice/repo",
+    ctxPct: 25, tok: { input: 12000, output: 3000, cacheRead: 9000, cacheWrite: 1000 },
+  })[0];
+  assert.ok(row.includes(" ~/repo "), row);
+  assert.ok(row.includes("↑12.0k ↓3.0k "), row);
+  assert.ok(!row.includes("cr:"), row);
+  const sib = render(c0, { now: 0, width: 0, home: "/profile/home", cwd: "/Users/alice2/repo" })[0];
+  assert.ok(sib.includes(" /Users/alice2/repo "), sib);
+});
