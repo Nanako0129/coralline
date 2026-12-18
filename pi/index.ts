@@ -391,8 +391,12 @@ export default function coralline(pi: ExtensionAPI) {
     const hidden = !sawThinking && !!ctx.model?.reasoning && pi.getThinkingLevel() !== "off";
     const mkey = `${(e.message as any).provider}/${(e.message as any).model}`;
     if (usage?.reasoning > 0) countsReasoning.add(mkey);
-    toks = nextToks(toks, { out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
-      hidden, toolOpened, deltas, firstDelta, respStart, end });
+    // A response that finishes after a model switch belongs to the model before it: it must
+    // not refill the rate model_select cleared (same key the cache countdown matches on).
+    if (mkey === `${ctx.model?.provider}/${ctx.model?.id}`) {
+      toks = nextToks(toks, { out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
+        hidden, toolOpened, deltas, firstDelta, respStart, end });
+    }
     if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
     if (prompted(usage)) liveTouch.set(mkey, end);
