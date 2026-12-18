@@ -2741,8 +2741,10 @@ if ((Get-ExactMember $J 'product') -is [string] -and [string]::Equals((Get-Exact
                 $rest = $k.Substring($prefix.Length)
                 $dashIdx = $rest.IndexOf('-')
                 $word = if ($dashIdx -ge 0) { $rest.Substring(0, $dashIdx) } else { $rest }
-                $item = [pscustomobject]@{ Key = $k; Value = $qv }
-                if (-not [string]::Equals($word, '5h', [System.StringComparison]::Ordinal) -and
+                $item = [pscustomobject]@{ Key = $k; Value = $qv; Word = $word }
+                $hasSpan = $k.EndsWith('-5h', [System.StringComparison]::Ordinal) -or $k.EndsWith('-weekly', [System.StringComparison]::Ordinal)
+                if ($hasSpan -and
+                    -not [string]::Equals($word, '5h', [System.StringComparison]::Ordinal) -and
                     -not [string]::Equals($word, 'weekly', [System.StringComparison]::Ordinal) -and
                     $word.Length -gt 0 -and $wordSet.Contains($word)) {
                     [void]$ownEntries.Add($item)
@@ -2755,8 +2757,13 @@ if ((Get-ExactMember $J 'product') -is [string] -and [string]::Equals((Get-Exact
         }
         if ($ownEntries.Count -gt 0) {
             $ownWords.Sort([System.StringComparer]::Ordinal)
-            $agy = $agyFamily + '-' + $ownWords[0]
-            $agySelected = $ownEntries
+            $ownWord = $ownWords[0]
+            $agy = $agyFamily + '-' + $ownWord
+            $matchedOwn = [System.Collections.Generic.List[object]]::new()
+            foreach ($oe in $ownEntries) {
+                if ([string]::Equals($oe.Word, $ownWord, [System.StringComparison]::Ordinal)) { [void]$matchedOwn.Add($oe) }
+            }
+            $agySelected = $matchedOwn
         } else {
             $agy = $agyFamily
             $agySelected = $sharedEntries

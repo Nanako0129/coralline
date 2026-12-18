@@ -73,6 +73,10 @@ check "per-model bucket uses only its own span"         "7d 60%"        "$(agy '
 check "shared model ignores another model's bucket"     "5h 33% 7d 25%" "$(agy 'Gemini 4 Neon (High)' "$GA" | render | pills)"
 check "whole-word match: go does not match argon"       "5h 33%"        "$(agy 'Gemini 4 Go' "$GA" | render | pills)"
 check "multiple matching buckets pick lowest remaining" "7d 80%"        "$(agy 'Gemini 4 Argon' "$GA2" | render | pills)"
+GA_UNSUP="{\"gemini-5h\":$LIVE5,\"gemini-weekly\":$LIVE7,\"gemini-argon-daily\":$LIVE_ARGON}"
+check "unsupported dedicated span keeps shared windows" "5h 33% 7d 25%" "$(agy 'Gemini 4 Argon' "$GA_UNSUP" | render | pills)"
+GA_MIX="{\"gemini-argon-weekly\":$LIVE_ARGON,\"gemini-neon-weekly\":$LIVE_ARGON_LOW}"
+check "two dedicated words stay in chosen namespace"    "7d 60%"        "$(printf '{"product":"antigravity","model":{"id":"gemini-argon","display_name":"Gemini Neon"},"quota":%s}' "$GA_MIX" | render | pills)"
 agy 'Gemini 4 Argon' "$GA" | CLAUDE_CONFIG_DIR="$TMP/cfg-argon" render 1 >/dev/null
 check "per-model bucket gets its own store namespace"   "limit-7d-agy-gemini-argon.d" "$(cd "$TMP/cfg-argon/coralline" && ls -d limit-*agy*)"
 check "effort falls back to model.effort" "ψ high" "$(agy 'Gemini 4 Neon (High)' "$G" | render | grep -o 'ψ high')"

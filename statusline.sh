@@ -2768,9 +2768,11 @@ if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
         | . + {word: (.key | ltrimstr($fam + "-") | split("-")[0])}
       ] as $fam_entries |
       ($fam_entries | map(select(.word != "5h" and .word != "weekly" and .word != ""
+                                 and ((.key | endswith("-5h")) or (.key | endswith("-weekly")))
                                  and (.word as $w | any($words[]; . == $w))))) as $own |
       if ($own | length) > 0 then
-        {ns: ($fam + "-" + ($own | map(.word) | unique | .[0])), entries: $own}
+        ($own | map(.word) | unique | .[0]) as $own_word |
+        {ns: ($fam + "-" + $own_word), entries: ($own | map(select(.word == $own_word)))}
       else
         {ns: $fam, entries: ($fam_entries | map(select(.key == ($fam + "-5h") or .key == ($fam + "-weekly"))))}
       end

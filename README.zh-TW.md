@@ -300,7 +300,7 @@ Windows 上請複製 installer 寫進 Claude Code `settings.json` 的 `statusLin
 - agy 的額度與 burn store 和 Claude Code 的分開，每組額度各一套（`limit-5h-agy-gemini.d`、`burn-5h-agy-gemini.tsv`、對應的 `-agy-3p` 版本，以及模型專屬命名空間如 `-agy-gemini-argon`）。所以開了 `VL_LIMIT_SYNC=1` 時，agy 的 session 之間會互相同步，但 Claude Code 的 window 不會出現在 agy 裡，agy 的也不會出現在 Claude Code 裡。
 - `effort` 讀的是模型的 effort（若想在 `model` 區段去掉尾端的 ` (High)` 但保留像 `Orchestrator (Neon)` 這類模型名稱，可設 `VL_MODEL_STRIP_EFFORT=1`）；`cost` 讀 agy 估算的 `cost.total_usd`，agy 要等到有費用可報時才會送出（在那之前不顯示，開了 `VL_COST_ALWAYS_SHOW=1` 也一樣）。`cache`、`toks` 與 `ttft` 不會顯示：agy 不提供 prompt cache 資料，它的 transcript 也不是 Claude Code 的格式。
 - `subagents` 顯示 agy 正在執行的 subagent 數量，並標出正在等待核准的數量（`⇉ 2 (1!)` 或 `⇉ 1!`；subagent 列由 agy 自己畫，所以 Claude Code 的 subagent 面板在 agy 沒有對應功能）。
-- 沒設 `COLUMNS` 且沒有 TTY 時，`VL_LAYOUT=auto` 會改用 agy payload 裡的 `terminal_width`。
+- 沒設 `COLUMNS` 時，`VL_LAYOUT=auto` 會優先使用 agy payload 裡的 `terminal_width`，無效時才回退到 TTY 寬度偵測。
 - agy 只在狀態改變時重繪 status line，不會定時重繪，所以 session 閒置時 `clock` 與倒數都會停住。
 
 ### pi（coding agent）
