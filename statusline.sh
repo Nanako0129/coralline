@@ -2269,7 +2269,7 @@ seg_vim() {  # active Vim editor mode (NORMAL/INSERT/VISUAL); hidden when absent
       bg="${VL_BG_VIM_INSERT:-$VL_BG_GIT_OK}"
       [ "$VL_VIM_STYLE" = "full" ] && label="INSERT" || label="I"
       ;;
-    (VISUAL|VISUAL\ *)
+    (VISUAL|'VISUAL LINE'|'VISUAL BLOCK')
       bg="${VL_BG_VIM_VISUAL:-$VL_BG_STYLE}"
       [ "$VL_VIM_STYLE" = "full" ] && label="VISUAL" || label="V"
       ;;
