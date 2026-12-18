@@ -364,39 +364,39 @@ test("cache without a known lifetime draws no countdown or cold; toks matches se
   const a = resolveConf({ VL_SEGMENTS: "toks", VL_ASCII: "1" });
   assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 87.6 })[0].includes(`\x1b[38;5;114m 88 \x1b[38;5;245mtok/s `));
   assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);   // no data: both hide
-  // A floor (hidden reasoning, no breakdown) carries seg_toks's ≥.
-  assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 416.4, toksFloor: true })[0].includes(`\x1b[38;5;114m ≥416 \x1b[38;5;245mtok/s `));
 });
 
-test("decodeRate: hidden reasoning and tool-call bursts never inflate tok/s", () => {
+test("decodeRate: hidden reasoning, tool-call bursts and flushes are not timed", () => {
   // Request at 100, first delta at 700, end at 1100; 1000 output tokens.
   const base = { out: 1000, reasoning: undefined as unknown, countsReasoning: false, hidden: false, toolOpened: false, deltas: 50, firstDelta: 700, respStart: 100, end: 1100 };
   const rate = (o: Partial<typeof base>) => decodeRate({ ...base, ...o });
-  assert.deepEqual(rate({}), { toks: 2500, floor: false });                                   // first delta to end, all output
-  assert.deepEqual(rate({ reasoning: 0 }), { toks: 2500, floor: false });                     // reasoning streamed: 0 is harmless
+  assert.equal(rate({}), 2500);                                                                // first delta to end, all output
+  assert.equal(rate({ reasoning: 0 }), 2500);                                                  // reasoning streamed: 0 is harmless
   // Measured live through BazaarLink: thinking streamed, a 299 ms pause, then 95 tool-call
   // tokens within 1 ms; the pause is the arguments' generation (request at 0 here).
-  assert.deepEqual(rate({ out: 235, reasoning: 140, firstDelta: 1575, end: 2728, respStart: 1 }), { toks: (235 * 1000) / 1153, floor: false });
-  // A flush: 993 tokens within 1362 ms after a 10058 ms wait (729 tok/s live) is a floor.
-  assert.deepEqual(rate({ out: 993, firstDelta: 10058, end: 11420, respStart: 1 }), { toks: (993 * 1000) / 11419, floor: true });
+  assert.equal(rate({ out: 235, reasoning: 140, firstDelta: 1575, end: 2728, respStart: 1 }), (235 * 1000) / 1153);
+  // A flush (993 tokens within 1362 ms after a 10058 ms wait) has no decode window.
+  assert.equal(rate({ out: 993, firstDelta: 10058, end: 11420, respStart: 1 }), undefined);
   // Right at the ratio the window still counts.
-  assert.deepEqual(rate({ firstDelta: 1700, end: 2100, respStart: 100 }), { toks: 2500, floor: false });
-  // A response the tool-call burst opens has no window: whole-request floor.
-  assert.deepEqual(rate({ toolOpened: true }), { toks: 1000, floor: true });
-  // Hidden reasoning: subtract a reported count; 0 is pi's "not sent", so floor.
-  assert.deepEqual(rate({ hidden: true, reasoning: 600 }), { toks: 1000, floor: false });
-  assert.deepEqual(rate({ hidden: true, reasoning: 0 }), { toks: 1000, floor: true });
+  assert.equal(rate({ firstDelta: 1700, end: 2100, respStart: 100 }), 2500);
+  // A response the tool-call burst opens has no window.
+  assert.equal(rate({ toolOpened: true }), undefined);
+  // Hidden reasoning: subtract a reported count; 0 is pi's "not sent", so not timed.
+  assert.equal(rate({ hidden: true, reasoning: 600 }), 1000);
+  assert.equal(rate({ hidden: true, reasoning: 0 }), undefined);
   // ...unless this model has reported counts before: then the model did not reason (live:
   // 216 text tokens in 73 deltas over 1247 ms, after earlier responses reported 54 and 4).
-  assert.deepEqual(rate({ hidden: true, reasoning: 0, countsReasoning: true }), { toks: 2500, floor: false });
-  assert.deepEqual(rate({ hidden: true, reasoning: 0, countsReasoning: true, toolOpened: true }), { toks: 1000, floor: true });
-  assert.deepEqual(rate({ hidden: true }), { toks: 1000, floor: true });
-  assert.deepEqual(rate({ hidden: true, reasoning: 1000 }), { toks: 1000, floor: true });     // reasoning == output: not usable
+  assert.equal(rate({ hidden: true, reasoning: 0, countsReasoning: true }), 2500);
+  assert.equal(rate({ hidden: true, reasoning: 0, countsReasoning: true, toolOpened: true }), undefined);
+  assert.equal(rate({ hidden: true }), undefined);
+  assert.equal(rate({ hidden: true, reasoning: 1000 }), undefined);                            // reasoning == output: not usable
   // Nothing to time.
-  assert.equal(rate({ hidden: true, respStart: 0 }), undefined);                               // no request stamp
-  assert.equal(rate({ toolOpened: true, respStart: 0 }), undefined);
   assert.equal(rate({ deltas: 1 }), undefined);                                                // one delta: no span
   assert.equal(rate({ out: 0 }), undefined);
   assert.equal(rate({ firstDelta: 0 }), undefined);
   assert.equal(rate({ end: 701, respStart: 0 }), undefined);
+  // The reported symptom, measured 2026-12-19 through BazaarLink: after a 13 s tool the
+  // short reply (67 tokens, 270 ms of stream after a 2267 ms wait) used to read ≥26 tok/s
+  // between 275 tok/s readings. It is not timed, so the footer keeps the last real rate.
+  assert.equal(rate({ out: 67, reasoning: 38, countsReasoning: true, firstDelta: 2267, end: 2537, respStart: 1 }), undefined);
 });

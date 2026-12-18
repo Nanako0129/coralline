@@ -68,7 +68,6 @@ export default function coralline(pi: ExtensionAPI) {
   let sawThinking = false;    // its reasoning streamed as thinking deltas
   let toolOpened = false;     // its first delta was a tool call's
   let deltas = 0;             // its streamed *_delta events
-  let toksFloor = false;      // toks is a lower bound (prefill-inclusive), drawn with ≥
   let ttft: number | undefined;
   let provider: string | undefined;
   const quotaOn = () => conf.VL_PI_QUOTA === "1";
@@ -284,7 +283,6 @@ export default function coralline(pi: ExtensionAPI) {
     const life = ctx.model?.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
     st.cacheExp = typeof life === "number" && cacheTouched ? cacheTouched / 1000 + life : undefined;
     st.toks = toks;
-    st.toksFloor = toksFloor;
     st.ttft = ttft;
     const segs = listed();
     st.node = segs.includes("node") ? pinFile(ctx.cwd, [".nvmrc", ".node-version"])?.replace(/^v/, "") : undefined;
@@ -395,9 +393,10 @@ export default function coralline(pi: ExtensionAPI) {
       hidden, toolOpened, deltas, firstDelta, respStart, end });
     // A response with no output to time (it failed before streaming, or was aborted before
     // reporting usage) clears the rate rather than leaving the previous response's as the
-    // latest; a positive output too short to time (one delta) keeps it.
-    if (r) { toks = r.toks; toksFloor = r.floor; }
-    else if (!firstDelta || !(usage?.output > 0)) { toks = undefined; toksFloor = false; }
+    // latest; a positive output that cannot be timed (one delta, a flush, a tool-call
+    // burst) keeps the last measured rate.
+    if (r) toks = r;
+    else if (!firstDelta || !(usage?.output > 0)) toks = undefined;
     if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
     if (prompted(usage)) liveTouch.set(mkey, end);
