@@ -181,6 +181,10 @@ VL_BG_CACHE=""                  # optional; falls back to VL_BG_CTX when empty
 VL_BG_TOKS=""                   # optional; falls back to VL_BG_CTX when empty
 VL_BG_TTFT=""                   # optional; falls back to VL_BG_CTX when empty
 VL_BG_SUBAGENTS=""              # optional; falls back to VL_BG_DURATION when empty
+VL_VIM_STYLE="short"            # vim segment label: short (N/I/V) | full (NORMAL/INSERT/VISUAL)
+VL_BG_VIM_NORMAL=""             # optional; falls back to VL_BG_DIR when empty
+VL_BG_VIM_INSERT=""             # optional; falls back to VL_BG_GIT_OK when empty
+VL_BG_VIM_VISUAL=""             # optional; falls back to VL_BG_STYLE when empty
 VL_BG_BAR=""                   # classic style only — the uniform bar behind the whole
                                # row ("R,G,B" or a 256 index); empty → p10k's 238.
                                # An explicit VL_LEAN_BG overrides it.
@@ -2222,6 +2226,27 @@ seg_effort() {  # reasoning effort level (low/medium/high/xhigh/max); glyph ψ i
   push "$VL_BG_EFFORT" "${_FG} ψ ${label} "
 }
 
+seg_vim() {  # active Vim editor mode (NORMAL/INSERT/VISUAL); hidden when absent
+  local label="" bg=""
+  case "${vim_mode:-}" in
+    (NORMAL)
+      bg="${VL_BG_VIM_NORMAL:-$VL_BG_DIR}"
+      [ "$VL_VIM_STYLE" = "full" ] && label="NORMAL" || label="N"
+      ;;
+    (INSERT)
+      bg="${VL_BG_VIM_INSERT:-$VL_BG_GIT_OK}"
+      [ "$VL_VIM_STYLE" = "full" ] && label="INSERT" || label="I"
+      ;;
+    (VISUAL|VISUAL\ *)
+      bg="${VL_BG_VIM_VISUAL:-$VL_BG_STYLE}"
+      [ "$VL_VIM_STYLE" = "full" ] && label="VISUAL" || label="V"
+      ;;
+    (*) return 0 ;;
+  esac
+  fg "$VL_FG_TEXT"
+  push "$bg" "${_FG} ${label} "
+}
+
 # model-relay's state for this session, from the status file its hook writes on
 # every change: <config dir>/model-relay-status/<session_id>, one line
 # "kind<TAB>label[<TAB>effort]" (kind: claude, pinned, failover, limit, offline,
@@ -2780,6 +2805,7 @@ if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
     # agy lists the subagents of the conversation in the payload; finished ones stay
     # listed until the turn ends, so only the running ones are counted.
     ([member(.; "subagents") | arrays | .[] | objects | select(.status == "running")] | length),
+    (member(member(.; "vim"); "mode") | if type == "string" then ascii_upcase else "" end),
     (member(.; "transcript_path") // ""),
     (member(.; "session_id") // "")
   ] | map(scrub) | join("\u001f")
@@ -2789,7 +2815,7 @@ fi
 IFS=$'\037' read -r cwd model ctx_pct _CTX_EMPTY tok_in tok_out tok_cr tok_cw \
                  fh_pct fh_rst wd_pct wd_rst cost _COST_KIND \
                  lines_add lines_del out_style dur_ms effort \
-                 cache_pct cache_exp api_ms agy subrun transcript sid <<JSON
+                 cache_pct cache_exp api_ms agy subrun vim_mode transcript sid <<JSON
 $_JSON_FIELDS
 JSON
 sid="${sid%$'\r'}"  # native Windows jq writes CRLF; the last field keeps the CR

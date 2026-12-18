@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   coralline - native Windows PowerShell statusline for Claude Code.
 
@@ -174,6 +174,10 @@ $Defaults = [ordered]@{
     VL_BG_TOKS = ''
     VL_BG_TTFT = ''
     VL_BG_SUBAGENTS = ''
+    VL_VIM_STYLE = 'short'
+    VL_BG_VIM_NORMAL = ''
+    VL_BG_VIM_INSERT = ''
+    VL_BG_VIM_VISUAL = ''
     VL_BG_BAR = ''
     VL_NODE_GLYPH = (Glyph 0xE718)
     VL_PY_GLYPH = (Glyph 0xE73C)
@@ -2730,6 +2734,12 @@ if ($subList -is [System.Array]) {
         if ($st -is [string] -and [string]::Equals($st, 'running', [System.StringComparison]::Ordinal)) { $subRunning++ }
     }
 }
+$vimMode = ''
+$vimObj = Get-ExactMember $J 'vim'
+if ($vimObj -is [pscustomobject]) {
+    $vmNode = Get-ExactMember $vimObj 'mode'
+    if ($vmNode -is [string]) { $vimMode = (Remove-ControlChars $vmNode).ToUpperInvariant() }
+}
 $effortNode = Get-JsonPath $J @('effort', 'level')
 if ($null -eq $effortNode -or ($effortNode -is [bool] -and -not $effortNode)) {   # jq //: agy puts effort on the model
     $effortNode = Get-JsonPath $J @('model', 'effort')
@@ -3557,6 +3567,29 @@ function Add-EffortSegment {
     Push-Segment $Cfg.VL_BG_EFFORT "${fg} $($G.Psi) $label "
 }
 
+function Add-VimSegment {
+    if ([string]::IsNullOrEmpty($vimMode)) { return }
+    $bg = ''; $label = ''
+    if ([string]::Equals($vimMode, 'NORMAL', [System.StringComparison]::Ordinal)) {
+        $bg = $Cfg.VL_BG_VIM_NORMAL
+        if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_DIR }
+        if ($Cfg.VL_VIM_STYLE -eq 'full') { $label = 'NORMAL' } else { $label = 'N' }
+    } elseif ([string]::Equals($vimMode, 'INSERT', [System.StringComparison]::Ordinal)) {
+        $bg = $Cfg.VL_BG_VIM_INSERT
+        if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_GIT_OK }
+        if ($Cfg.VL_VIM_STYLE -eq 'full') { $label = 'INSERT' } else { $label = 'I' }
+    } elseif ([string]::Equals($vimMode, 'VISUAL', [System.StringComparison]::Ordinal) -or
+              $vimMode.StartsWith('VISUAL ', [System.StringComparison]::Ordinal)) {
+        $bg = $Cfg.VL_BG_VIM_VISUAL
+        if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_STYLE }
+        if ($Cfg.VL_VIM_STYLE -eq 'full') { $label = 'VISUAL' } else { $label = 'V' }
+    } else {
+        return
+    }
+    $fg = Get-Fg $Cfg.VL_FG_TEXT
+    Push-Segment $bg "${fg} $label "
+}
+
 function Add-CtxSegment {
     $pct = 0
     $known = Get-PctValue $ctxPct ([ref]$pct)
@@ -3880,6 +3913,7 @@ $SegmentBuilders = [ordered]@{
     style = { Add-StyleSegment }
     toks = { Add-ToksSegment }
     ttft = { Add-TtftSegment }
+    vim = { Add-VimSegment }
 }
 $SupportedSegmentNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($name in $SegmentBuilders.Keys) { [void]$SupportedSegmentNames.Add([string]$name) }
