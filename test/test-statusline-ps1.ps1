@@ -3607,6 +3607,18 @@ fi
         $dhBash = Invoke-BashStatusline $dhJson $dispHomeConfig @{}
         Check-Exact ('VL_DISPLAY_HOME ' + $dhCwd + ' parity') $dhPs $dhBash
     }
+    foreach ($dhSpec in @(
+        [pscustomobject]@{ Name='HOME var'; Line='VL_DISPLAY_HOME="$HOME/code"' },
+        [pscustomobject]@{ Name='tilde'; Line='VL_DISPLAY_HOME=~/code' }
+    )) {
+        $dhExpConfig = New-Config ('display-home-' + $dhSpec.Name.Replace(' ', '-')) @('VL_SEGMENTS=dir', 'VL_CLOCK=off', $dhSpec.Line)
+        $dhExpCwd = (Forward-Path (Join-Path $TempRoot 'runtime-home')) + '/code/repo'
+        $dhExpJson = '{"cwd":"' + $dhExpCwd + '","workspace":{"current_dir":"' + $dhExpCwd + '"}}'
+        $dhExpPs = Invoke-Statusline $dhExpJson $dhExpConfig @{} '' 8000
+        $dhExpBash = Invoke-BashStatusline $dhExpJson $dhExpConfig @{}
+        Check ('VL_DISPLAY_HOME ' + $dhSpec.Name + ' expands to tilde') ((Plain $dhExpPs.Stdout).Contains(' ~/repo '))
+        Check-Exact ('VL_DISPLAY_HOME ' + $dhSpec.Name + ' parity') $dhExpPs $dhExpBash
+    }
     foreach ($costCase in @(
         [pscustomobject]@{ Name='total_usd number'; Cost='{"total_usd":0.4217,"subagent_usd":0.1,"estimated":true}'; Want='$0.42' },
         [pscustomobject]@{ Name='total_usd string'; Cost='{"total_usd":"0.5"}'; Want='$0.50' },
