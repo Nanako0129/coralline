@@ -15,7 +15,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { loadConf, resolveConf, type Conf } from "./config.ts";
 import { createQuota } from "./quota.ts";
-import { nextToks, parseGitStatus, render, renderSubRows, words, type State, type SubTask } from "./render.ts";
+import { nextToks, parseGitStatus, render, renderSubRows, words, type State, type SubTask, type Toks } from "./render.ts";
 
 // Walk up from dir for the first non-empty pin file (statusline.sh runtime_node/_python).
 function pinFile(dir: string, names: string[]): string | undefined {
@@ -62,7 +62,7 @@ export default function coralline(pi: ExtensionAPI) {
   let warmCtx: ExtensionContext | undefined;
   let warmSince = 0;
   let firstDelta = 0;
-  let toks: number | undefined;
+  let toks: Toks | undefined;
   let reqStart = 0;
   let respStart = 0;          // the request that produced the response in flight
   let sawThinking = false;    // its reasoning streamed as thinking deltas
@@ -282,7 +282,8 @@ export default function coralline(pi: ExtensionAPI) {
     // unknown for models that declare none.
     const life = ctx.model?.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
     st.cacheExp = typeof life === "number" && cacheTouched ? cacheTouched / 1000 + life : undefined;
-    st.toks = toks;
+    st.toks = toks?.toks;
+    st.toksFloor = toks?.floor;
     st.ttft = ttft;
     const segs = listed();
     st.node = segs.includes("node") ? pinFile(ctx.cwd, [".nvmrc", ".node-version"])?.replace(/^v/, "") : undefined;

@@ -364,6 +364,8 @@ test("cache without a known lifetime draws no countdown or cold; toks matches se
   const a = resolveConf({ VL_SEGMENTS: "toks", VL_ASCII: "1" });
   assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 87.6 })[0].includes(`\x1b[38;5;114m 88 \x1b[38;5;245mtok/s `));
   assert.deepEqual(render(c, { now: 0, width: 0, home: "/h", cwd: "/h" }), []);   // no data: both hide
+  // A floor (nothing timed yet this session) carries seg_toks's ≥.
+  assert.ok(render(a, { now: 0, width: 0, home: "/h", cwd: "/h", toks: 416.4, toksFloor: true })[0].includes(`\x1b[38;5;114m ≥416 \x1b[38;5;245mtok/s `));
 });
 
 test("decodeRate: hidden reasoning, tool-call bursts and flushes are not timed", () => {
@@ -399,11 +401,16 @@ test("decodeRate: hidden reasoning, tool-call bursts and flushes are not timed",
   // short reply (67 tokens, 270 ms of stream after a 2267 ms wait) used to read ≥26 tok/s
   // between 275 tok/s readings. It is not timed, so the footer keeps the last real rate.
   const reply = { ...base, out: 67, reasoning: 38, countsReasoning: true, firstDelta: 2267, end: 2537, respStart: 1 };
-  assert.equal(nextToks(275, reply), 275);
-  assert.equal(nextToks(275, base), 2500);                                                    // timed: its own rate
-  assert.equal(nextToks(undefined, reply), undefined);                                         // nothing measured yet: hidden
-  assert.equal(nextToks(275, { ...base, deltas: 1 }), 275);                                    // one delta: keep
-  assert.equal(nextToks(275, { ...base, firstDelta: 0 }), undefined);                          // nothing streamed: clear
-  assert.equal(nextToks(275, { ...base, out: 0 }), undefined);                                 // no output reported: clear
+  const real = { toks: 275, floor: false }, flo = { toks: 40, floor: true };
+  assert.deepEqual(nextToks(real, reply), real);
+  assert.deepEqual(nextToks(real, base), { toks: 2500, floor: false });                       // timed: its own rate
+  assert.deepEqual(nextToks(flo, base), { toks: 2500, floor: false });                        // a measurement replaces a floor
+  // Nothing measured yet: the floor shows (and tracks each reply) until a measurement lands.
+  assert.deepEqual(nextToks(undefined, reply), { toks: (67 * 1000) / 2536, floor: true });
+  assert.deepEqual(nextToks(flo, reply), { toks: (67 * 1000) / 2536, floor: true });
+  assert.deepEqual(nextToks(real, { ...base, deltas: 1 }), real);                             // one delta: keep
+  assert.deepEqual(nextToks(flo, { ...reply, toolOpened: true, respStart: 0 }), flo);         // no request stamp: keep the floor
+  assert.equal(nextToks(real, { ...base, firstDelta: 0 }), undefined);                         // nothing streamed: clear
+  assert.equal(nextToks(real, { ...base, out: 0 }), undefined);                                // no output reported: clear
   assert.equal(rate({ out: 67, reasoning: 38, countsReasoning: true, firstDelta: 2267, end: 2537, respStart: 1 }), undefined);
 });

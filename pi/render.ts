@@ -28,6 +28,7 @@ export interface State {
   cacheHit?: number;           // session prompt-cache hit ratio, 0..100
   cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
   toks?: number;               // decode rate, tok/s, of the last response that could be timed
+  toksFloor?: boolean;         // nothing timed yet: toks is a whole-request lower bound (≥)
   ttft?: number;               // ms from the request leaving to its first streamed token
   balance?: number;            // API credit left in USD (pi quota adapters that report one)
   subagents?: number;          // subagents running now (pi-subagents' fleet)
@@ -194,10 +195,6 @@ const FLUSH_RATIO = 4;
 // response the burst opens has no window, nor has a flushed response (FLUSH_RATIO). Under
 // hidden reasoning the first delta comes after the reasoning: subtract a reported count,
 // and trust a 0 only from a model known to report counts (see Stream.reasoning).
-// No whole-request fallback: that rate is output over a near-fixed 2-15 s wait, so it
-// tracks the reply's length, and short replies after long tools read far below the decode
-// rate (measured 2026-12-19: ≥13 to ≥35 between 280 tok/s readings). nextToks keeps the
-// last measured rate instead.
 export function decodeRate(s: Stream): number | undefined {
   const out = s.out, r = s.reasoning, w = s.end - s.firstDelta;
   if (!s.firstDelta || typeof out !== "number" || !(out > 0) || s.deltas < 2 || w < 2 || s.toolOpened) return;
@@ -206,11 +203,23 @@ export function decodeRate(s: Stream): number | undefined {
   if (typeof r === "number" && r > 0 && r < out) return ((out - r) * 1000) / w;
 }
 
-// The rate to show after a response closes: its own when timed; the previous one when it
-// streamed output that cannot be timed; none when it produced nothing to time (it failed
-// before streaming, or was aborted before reporting usage).
-export function nextToks(prev: number | undefined, s: Stream): number | undefined {
-  return decodeRate(s) ?? (s.firstDelta && typeof s.out === "number" && s.out > 0 ? prev : undefined);
+export interface Toks { toks: number; floor: boolean }
+
+// The rate to show after a response closes. A timed response shows its own rate. One that
+// streamed output it cannot time keeps a measured rate; with none yet it shows the
+// whole-request floor (output over respStart to end, drawn with ≥). That floor is output
+// over a near-fixed 2-15 s wait, so it tracks the reply's length: short replies after long
+// tools read far below the decode rate (measured 2026-12-19: ≥13 to ≥35 between 280 tok/s
+// readings), which is why it never replaces a measurement. A response that produced
+// nothing to time (it failed before streaming, or was aborted before reporting usage)
+// clears the rate.
+export function nextToks(prev: Toks | undefined, s: Stream): Toks | undefined {
+  const m = decodeRate(s);
+  if (m !== undefined) return { toks: m, floor: false };
+  if (!s.firstDelta || typeof s.out !== "number" || !(s.out > 0)) return;
+  if (prev && !prev.floor) return prev;
+  if (s.respStart > 0 && s.end - s.respStart >= 2) return { toks: (s.out * 1000) / (s.end - s.respStart), floor: true };
+  return prev;
 }
 
 const SEGS: Record<string, SegFn> = {
@@ -305,7 +314,7 @@ const SEGS: Record<string, SegFn> = {
   toks(c, s) {
     if (s.toks === undefined || !Number.isFinite(s.toks) || s.toks <= 0) return;
     const g = c.VL_TOKS_GLYPH ? `${c.VL_TOKS_GLYPH} ` : "";
-    return { bg: c.VL_BG_TOKS || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${fmtTok(Math.round(s.toks))} ${fg(c.VL_FG_DIM)}tok/s ` };
+    return { bg: c.VL_BG_TOKS || c.VL_BG_CTX, txt: `${fg(c.VL_FG_OK)} ${g}${s.toksFloor ? "≥" : ""}${fmtTok(Math.round(s.toks))} ${fg(c.VL_FG_DIM)}tok/s ` };
   },
   subagents(c, s) {   // statusline.sh seg_subagents
     if (!s.subagents || !Number.isSafeInteger(s.subagents) || s.subagents < 0) return;
