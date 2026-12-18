@@ -67,6 +67,7 @@ VL_NAME_MAX=0                   # max chars for project/git names before … tru
 VL_COST_DECIMALS=2
 VL_CTX_ALWAYS_SHOW=0            # 1 = show an empty valid context window as 0%
 VL_COST_ALWAYS_SHOW=0            # 1 = show a missing valid cost as $0.00
+VL_MODEL_STRIP_EFFORT=0         # 1 = strip trailing " (low|medium|high|xhigh|max)" from model name
 VL_WARN_PCT=50                  # percentage thresholds for bar colors
 VL_HOT_PCT=75
 VL_ASCII=0                      # 1 = no Nerd Font glyphs (plain colored blocks)
@@ -1781,8 +1782,18 @@ seg_model() {  # active Claude model (or model-relay's active non-Claude model w
     esac
   fi
   [ -n "$model" ] || return 0
+  local shown="${model#Claude }"
+  if [ "$VL_MODEL_STRIP_EFFORT" = "1" ]; then
+    case "$shown" in
+      *' ('[Ll][Oo][Ww]')')             shown="${shown% (*}" ;;
+      *' ('[Mm][Ee][Dd][Ii][Uu][Mm]')') shown="${shown% (*}" ;;
+      *' ('[Hh][Ii][Gg][Hh]')')         shown="${shown% (*}" ;;
+      *' ('[Xx][Hh][Ii][Gg][Hh]')')     shown="${shown% (*}" ;;
+      *' ('[Mm][Aa][Xx]')')             shown="${shown% (*}" ;;
+    esac
+  fi
   fg "$VL_FG_TEXT"
-  push "$VL_BG_MODEL" "${BOLD}${_FG} ◆ ${model#Claude } ${NORM}"
+  push "$VL_BG_MODEL" "${BOLD}${_FG} ◆ ${shown} ${NORM}"
 }
 
 seg_ctx() {  # context-window gauge with input/output/cache token counts
@@ -2206,10 +2217,19 @@ seg_duration() {  # session wall-clock duration
   push "$VL_BG_DURATION" "${_FG} ⧖ ${_DUR} "
 }
 
-seg_subagents() {  # number of subagents running right now (agy only; Claude Code sends no list)
-  case "$subrun" in (''|0|*[!0-9]*) return 0 ;; esac
+seg_subagents() {  # subagents running / waiting right now (agy only; Claude Code sends no list)
+  local r=0 w=0
+  case "$subrun"  in (''|*[!0-9]*) ;; (*) r="$subrun"  ;; esac
+  case "$subwait" in (''|*[!0-9]*) ;; (*) w="$subwait" ;; esac
+  [ "$r" -gt 0 ] || [ "$w" -gt 0 ] || return 0
   fg "$VL_FG_TEXT"
-  push "${VL_BG_SUBAGENTS:-$VL_BG_DURATION}" "${_FG} ⇉ ${subrun} "
+  if [ "$w" -gt 0 ] && [ "$r" -gt 0 ]; then
+    push "${VL_BG_SUBAGENTS:-$VL_BG_DURATION}" "${_FG} ⇉ ${r} (${w}!) "
+  elif [ "$w" -gt 0 ]; then
+    push "${VL_BG_SUBAGENTS:-$VL_BG_DURATION}" "${_FG} ⇉ ${w}! "
+  else
+    push "${VL_BG_SUBAGENTS:-$VL_BG_DURATION}" "${_FG} ⇉ ${r} "
+  fi
 }
 
 seg_effort() {  # reasoning effort level (low/medium/high/xhigh/max); glyph ψ is editable
@@ -2622,7 +2642,15 @@ term_cols() {  # → _COLS
   if [ -n "$COLUMNS" ]; then
     c="$COLUMNS"
   else
-    c=$(stty size 2>/dev/null </dev/tty) && c="${c#* }" || c=""
+    case "${term_w:-}" in
+      (''|*[!0-9]*) ;;
+      (*) if [ "${#term_w}" -le 5 ] && [ "$((10#$term_w))" -ge 1 ] && [ "$((10#$term_w))" -le 32767 ]; then
+            c="$((10#$term_w))"
+          fi ;;
+    esac
+    if [ -z "$c" ]; then
+      c=$(stty size 2>/dev/null </dev/tty) && c="${c#* }" || c=""
+    fi
   fi
   case "$c" in (''|*[!0-9]*) c=0 ;; esac
   _COLS="$c"
@@ -2717,24 +2745,54 @@ if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
     member(member(.; "cost"); "total_cost_usd");
   # agy (Antigravity CLI) sends a Claude-Code-shaped payload tagged product
   # "antigravity", with its limits in a quota map instead of rate_limits: one
-  # 5h/weekly pair for Gemini models and one ("3p") for third-party models.
-  # ponytail: picked by display-name prefix; a new third-party family lands on gemini.
-  def agy_bucket:
-    if (member(member(.; "model"); "display_name") // "" | tostring | test("^(Claude|GPT)"))
-    then "3p" else "gemini" end;
+  # 5h/weekly pair for Gemini models, optional per-model buckets (e.g.
+  # gemini-argon-wtu-weekly), and one ("3p") for third-party models.
+  def agy_model_pair:
+    [(member(member(.; "model"); "id") | if type == "string" then . else "" end),
+     (member(member(.; "model"); "display_name") | if type == "string" then . else "" end)];
+  def agy_family:
+    agy_model_pair as [$id, $dn] |
+    if ($id == "" and $dn == "") then ""
+    elif (($id | ascii_downcase | test("^(gemini|orchestrator)"))
+       or ($dn | ascii_downcase | test("^(gemini|orchestrator)")))
+    then "gemini" else "3p" end;
+  def agy_selected_entries:
+    agy_family as $fam |
+    if $fam == "" then {ns: "unknown", entries: []}
+    else
+      (agy_model_pair | join(" ") | ascii_downcase | [splits("[^a-z0-9]+")] | map(select(length > 0))) as $words |
+      (member(.; "quota") | if type == "object" then to_entries else [] end) as $all |
+      [ $all[]
+        | select((.value | type) == "object" and (.value.remaining_fraction | type) == "number")
+        | select(.key | startswith($fam + "-"))
+        | . + {word: (.key | ltrimstr($fam + "-") | split("-")[0])}
+      ] as $fam_entries |
+      ($fam_entries | map(select(.word != "5h" and .word != "weekly" and .word != ""
+                                 and (.word as $w | any($words[]; . == $w))))) as $own |
+      if ($own | length) > 0 then
+        {ns: ($fam + "-" + ($own | map(.word) | unique | .[0])), entries: $own}
+      else
+        {ns: $fam, entries: ($fam_entries | map(select(.key == ($fam + "-5h") or .key == ($fam + "-weekly"))))}
+      end
+    end;
+  def agy_bucket: agy_selected_entries.ns;
   def agy_limits:  # → Claude Code rate_limits; a bucket with no live window (agy
     # sends fraction 1 with a 1970 reset) maps to null, as Claude Code omits it.
     # reset_time is cut to whole-second UTC, the one shape the stores accept;
     # any other offset drops the window (statusline.ps1 applies the same rule).
-    agy_bucket as $b | member(.; "quota") as $quota |
-    def win($k): member($quota; "\($b)-\($k)") as $q |
-      (if ($q|type) == "object" and ($q.reset_time|type) == "string" then
-         ($q.reset_time | capture("^(?<t>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(Z|\\+00:00)$") // null)
-       else null end) as $rt |
-      if $rt != null and ($q.remaining_fraction|type) == "number"
-         and ($q.reset_in_seconds|type) == "number" and $q.reset_in_seconds > 0
-      then {used_percentage: ((1 - $q.remaining_fraction) * 100 | round), resets_at: ($rt.t + "Z")}
-      else null end;
+    agy_selected_entries.entries as $entries |
+    def win($span):
+      [ $entries[]
+        | select(.key | endswith("-" + $span))
+        | .value as $q
+        | (if ($q.reset_time|type) == "string" then
+             ($q.reset_time | capture("^(?<t>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(Z|\\+00:00)$") // null)
+           else null end) as $rt
+        | select($rt != null and ($q.reset_in_seconds|type) == "number" and $q.reset_in_seconds > 0)
+        | {key: .key, frac: $q.remaining_fraction, used_percentage: ((1 - $q.remaining_fraction) * 100 | round), resets_at: ($rt.t + "Z")}
+      ]
+      | sort_by(.frac, .key)
+      | if length > 0 then {used_percentage: .[0].used_percentage, resets_at: .[0].resets_at} else null end;
     {five_hour: win("5h"), seven_day: win("weekly")};
   if type != "object" then error("non-object root") else
   (member(.; "product") == "antigravity") as $agy |
@@ -2778,8 +2836,10 @@ if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
     (member(member(.; "cost"); "total_api_duration_ms") // 0),
     (if $agy then agy_bucket else "" end),
     # agy lists the subagents of the conversation in the payload; finished ones stay
-    # listed until the turn ends, so only the running ones are counted.
+    # listed until the turn ends, so only running and waiting ones are counted.
     ([member(.; "subagents") | arrays | .[] | objects | select(.status == "running")] | length),
+    ([member(.; "subagents") | arrays | .[] | objects | select(.status == "waiting")] | length),
+    (member(.; "terminal_width") | if (type == "number") or (type == "string") then tostring else "" end),
     (member(.; "transcript_path") // ""),
     (member(.; "session_id") // "")
   ] | map(scrub) | join("\u001f")
@@ -2789,7 +2849,7 @@ fi
 IFS=$'\037' read -r cwd model ctx_pct _CTX_EMPTY tok_in tok_out tok_cr tok_cw \
                  fh_pct fh_rst wd_pct wd_rst cost _COST_KIND \
                  lines_add lines_del out_style dur_ms effort \
-                 cache_pct cache_exp api_ms agy subrun transcript sid <<JSON
+                 cache_pct cache_exp api_ms agy subrun subwait term_w transcript sid <<JSON
 $_JSON_FIELDS
 JSON
 sid="${sid%$'\r'}"  # native Windows jq writes CRLF; the last field keeps the CR

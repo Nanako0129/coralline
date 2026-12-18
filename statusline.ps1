@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   coralline - native Windows PowerShell statusline for Claude Code.
 
@@ -110,6 +110,7 @@ $Defaults = [ordered]@{
     VL_COST_DECIMALS = '2'
     VL_CTX_ALWAYS_SHOW = '0'
     VL_COST_ALWAYS_SHOW = '0'
+    VL_MODEL_STRIP_EFFORT = '0'
     VL_WARN_PCT = '50'
     VL_HOT_PCT = '75'
     VL_ASCII = '0'
@@ -2648,16 +2649,16 @@ function Get-ExactMember($Object, [string]$Name) {
 }
 # agy (Antigravity CLI), mirroring agy_bucket/agy_limits in statusline.sh: its
 # Claude-Code-shaped payload carries "product":"antigravity" and a quota map in
-# place of rate_limits, one 5h/weekly pair for Gemini models and one ("3p") for
-# third-party models. A bucket with no live window (fraction 1, 1970 reset) stays
-# empty. agy gets its own store namespace per bucket, and its transcript is not
-# Claude's format, so toks/ttft stay silent.
-function Get-AgyWindow($Quota, [string]$Key) {  # -> @(used pct, reset epoch) or $null
-    $q = Get-JsonMember $Quota $Key
-    if (-not ($q -is [pscustomobject] -or $q -is [System.Collections.IDictionary])) { return $null }
-    $f = Get-JsonMember $q 'remaining_fraction'
-    $s = Get-JsonMember $q 'reset_in_seconds'
-    $t = Get-JsonMember $q 'reset_time'
+# place of rate_limits: one 5h/weekly pair for Gemini models, optional per-model
+# buckets (e.g. gemini-argon-wtu-weekly), and one ("3p") for third-party models.
+# A bucket with no live window (fraction 1, 1970 reset) stays empty. agy gets its
+# own store namespace per bucket, and its transcript is not Claude's format, so
+# toks/ttft stay silent.
+function Get-AgyWindowValue($Q) {  # -> @(frac [double], used pct [string], reset epoch [string]) or $null
+    if (-not ($Q -is [pscustomobject] -or $Q -is [System.Collections.IDictionary])) { return $null }
+    $f = Get-ExactMember $Q 'remaining_fraction'
+    $s = Get-ExactMember $Q 'reset_in_seconds'
+    $t = Get-ExactMember $Q 'reset_time'
     foreach ($n in @($f, $s)) {
         if (-not ($n -is [double] -or $n -is [decimal] -or $n -is [long] -or $n -is [int])) { return $null }
     }
@@ -2677,18 +2678,95 @@ function Get-AgyWindow($Quota, [string]$Key) {  # -> @(used pct, reset epoch) or
         if (-not [DateTimeOffset]::TryParseExact($m.Groups[1].Value + 'Z', "yyyy-MM-dd'T'HH:mm:ss'Z'", $Invariant, $styles, [ref]$dto)) { return $null }
     } else { return $null }
     $pct = [Math]::Round((1 - [double]$f) * 100, [MidpointRounding]::AwayFromZero)   # jq round
-    return @((To-InvariantString $pct), (To-InvariantString $dto.ToUnixTimeSeconds()))
+    return @([double]$f, (To-InvariantString $pct), (To-InvariantString $dto.ToUnixTimeSeconds()))
+}
+function Select-AgySpan($Entries, [string]$Span) {  # -> @(used pct, reset epoch) or $null
+    $best = $null
+    $bestKey = $null
+    $bestFrac = [double]::PositiveInfinity
+    $suffix = '-' + $Span
+    foreach ($entry in $Entries) {
+        $k = [string]$entry.Key
+        if (-not $k.EndsWith($suffix, [System.StringComparison]::Ordinal)) { continue }
+        $w = Get-AgyWindowValue $entry.Value
+        if ($null -eq $w) { continue }
+        $frac = [double]$w[0]
+        if ($null -eq $best -or $frac -lt $bestFrac -or ($frac -eq $bestFrac -and [string]::CompareOrdinal($k, $bestKey) -lt 0)) {
+            $best = @($w[1], $w[2])
+            $bestKey = $k
+            $bestFrac = $frac
+        }
+    }
+    return $best
 }
 $agy = ''
-if ((Get-JsonMember $J 'product') -is [string] -and [string]::Equals((Get-JsonMember $J 'product'), 'antigravity', [System.StringComparison]::Ordinal)) {
-    $agy = 'gemini'
-    if ((To-InvariantString (Get-JsonPath $J @('model', 'display_name'))) -cmatch '^(Claude|GPT)') { $agy = '3p' }
-    if ($null -eq (Get-JsonMember $J 'rate_limits')) {
-        $quota = Get-JsonMember $J 'quota'
+if ((Get-ExactMember $J 'product') -is [string] -and [string]::Equals((Get-ExactMember $J 'product'), 'antigravity', [System.StringComparison]::Ordinal)) {
+    $agyModelObj = Get-ExactMember $J 'model'
+    $agyId = ''; $agyDn = ''
+    if ($agyModelObj -is [pscustomobject]) {
+        $vId = Get-ExactMember $agyModelObj 'id'
+        if ($vId -is [string]) { $agyId = $vId }
+        $vDn = Get-ExactMember $agyModelObj 'display_name'
+        if ($vDn -is [string]) { $agyDn = $vDn }
+    }
+    $agyFamily = ''
+    if ($agyId.Length -gt 0 -or $agyDn.Length -gt 0) {
+        if ($agyId.ToLowerInvariant() -match '^(gemini|orchestrator)' -or $agyDn.ToLowerInvariant() -match '^(gemini|orchestrator)') {
+            $agyFamily = 'gemini'
+        } else {
+            $agyFamily = '3p'
+        }
+    }
+    $agySelected = [System.Collections.Generic.List[object]]::new()
+    if ([string]::IsNullOrEmpty($agyFamily)) {
+        $agy = 'unknown'
+    } else {
+        $wordSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($tok in [regex]::Split(($agyId + ' ' + $agyDn).ToLowerInvariant(), '[^a-z0-9]+')) {
+            if ($tok.Length -gt 0) { [void]$wordSet.Add($tok) }
+        }
+        $prefix = $agyFamily + '-'
+        $ownEntries = [System.Collections.Generic.List[object]]::new()
+        $ownWords = [System.Collections.Generic.List[string]]::new()
+        $sharedEntries = [System.Collections.Generic.List[object]]::new()
+        $quota = Get-ExactMember $J 'quota'
+        if ($quota -is [pscustomobject]) {
+            foreach ($p in $quota.PSObject.Properties) {
+                $k = [string]$p.Name
+                if (-not $k.StartsWith($prefix, [System.StringComparison]::Ordinal)) { continue }
+                $qv = $p.Value
+                if (-not ($qv -is [pscustomobject] -or $qv -is [System.Collections.IDictionary])) { continue }
+                $rf = Get-ExactMember $qv 'remaining_fraction'
+                if (-not ($rf -is [double] -or $rf -is [decimal] -or $rf -is [long] -or $rf -is [int])) { continue }
+                $rest = $k.Substring($prefix.Length)
+                $dashIdx = $rest.IndexOf('-')
+                $word = if ($dashIdx -ge 0) { $rest.Substring(0, $dashIdx) } else { $rest }
+                $item = [pscustomobject]@{ Key = $k; Value = $qv }
+                if (-not [string]::Equals($word, '5h', [System.StringComparison]::Ordinal) -and
+                    -not [string]::Equals($word, 'weekly', [System.StringComparison]::Ordinal) -and
+                    $word.Length -gt 0 -and $wordSet.Contains($word)) {
+                    [void]$ownEntries.Add($item)
+                    if (-not $ownWords.Contains($word)) { [void]$ownWords.Add($word) }
+                } elseif ([string]::Equals($k, ($agyFamily + '-5h'), [System.StringComparison]::Ordinal) -or
+                          [string]::Equals($k, ($agyFamily + '-weekly'), [System.StringComparison]::Ordinal)) {
+                    [void]$sharedEntries.Add($item)
+                }
+            }
+        }
+        if ($ownEntries.Count -gt 0) {
+            $ownWords.Sort([System.StringComparer]::Ordinal)
+            $agy = $agyFamily + '-' + $ownWords[0]
+            $agySelected = $ownEntries
+        } else {
+            $agy = $agyFamily
+            $agySelected = $sharedEntries
+        }
+    }
+    if ($null -eq (Get-ExactMember $J 'rate_limits')) {
         $fhPct = ''; $fhRst = ''; $wdPct = ''; $wdRst = ''
-        $w = Get-AgyWindow $quota "$agy-5h"
+        $w = Select-AgySpan $agySelected '5h'
         if ($null -ne $w) { $fhPct = $w[0]; $fhRst = $w[1] }
-        $w = Get-AgyWindow $quota "$agy-weekly"
+        $w = Select-AgySpan $agySelected 'weekly'
         if ($null -ne $w) { $wdPct = $w[0]; $wdRst = $w[1] }
     }
     foreach ($key in @('BURN_FILE', 'RL5H_FILE', 'RL7D_FILE')) {
@@ -2720,15 +2798,24 @@ if ((Get-JsonMember $J 'product') -is [string] -and [string]::Equals((Get-JsonMe
     if ($costKind -eq 'missing') { $costKind = 'invalid' }
 }
 # agy lists the subagents of the conversation; finished ones stay listed until the
-# turn ends, so only the running ones are counted (statusline.sh: subrun).
+# turn ends, so only running and waiting ones are counted (statusline.sh: subrun/subwait).
 $subRunning = 0
+$subWaiting = 0
 $subList = Get-ExactMember $J 'subagents'
 if ($subList -is [System.Array]) {
     foreach ($s in $subList) {
         if ($s -isnot [pscustomobject]) { continue }
         $st = Get-ExactMember $s 'status'
-        if ($st -is [string] -and [string]::Equals($st, 'running', [System.StringComparison]::Ordinal)) { $subRunning++ }
+        if ($st -is [string]) {
+            if ([string]::Equals($st, 'running', [System.StringComparison]::Ordinal)) { $subRunning++ }
+            elseif ([string]::Equals($st, 'waiting', [System.StringComparison]::Ordinal)) { $subWaiting++ }
+        }
     }
+}
+$termWidth = ''
+$twNode = Get-ExactMember $J 'terminal_width'
+if ($twNode -is [string] -or $twNode -is [int] -or $twNode -is [long] -or $twNode -is [double] -or $twNode -is [decimal]) {
+    $termWidth = Remove-ControlChars (To-InvariantString $twNode)
 }
 $effortNode = Get-JsonPath $J @('effort', 'level')
 if ($null -eq $effortNode -or ($effortNode -is [bool] -and -not $effortNode)) {   # jq //: agy puts effort on the model
@@ -3537,16 +3624,25 @@ function Add-StashSegment {
 function Add-ModelSegment {
     if ([string]::IsNullOrEmpty($model)) { return }
     $shown = $model -replace '^Claude ', ''
+    if ($Cfg.VL_MODEL_STRIP_EFFORT -eq '1') {
+        $shown = $shown -replace ' \((?i:low|medium|high|xhigh|max)\)$', ''
+    }
     $fg = Get-Fg $Cfg.VL_FG_TEXT
     Push-Segment $Cfg.VL_BG_MODEL "${Bold}${fg} $($G.Diamond) $shown ${Norm}"
 }
 
 function Add-SubagentsSegment {
-    if ($subRunning -le 0) { return }
+    if ($subRunning -le 0 -and $subWaiting -le 0) { return }
     $bg = $Cfg.VL_BG_SUBAGENTS
     if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_DURATION }
     $fg = Get-Fg $Cfg.VL_FG_TEXT
-    Push-Segment $bg "${fg} $($G.Sub) $subRunning "
+    if ($subWaiting -gt 0 -and $subRunning -gt 0) {
+        Push-Segment $bg "${fg} $($G.Sub) $subRunning ($subWaiting!) "
+    } elseif ($subWaiting -gt 0) {
+        Push-Segment $bg "${fg} $($G.Sub) $subWaiting! "
+    } else {
+        Push-Segment $bg "${fg} $($G.Sub) $subRunning "
+    }
 }
 
 function Add-EffortSegment {
@@ -4080,6 +4176,12 @@ function Get-TerminalColumns {
         $value = 0
         if (-not [int]::TryParse($raw, $IntegerStyle, $Invariant, [ref]$value) -or $value -lt 1 -or $value -gt 32767) { return 0 }
         return $value
+    }
+    if (-not [string]::IsNullOrEmpty($termWidth) -and $termWidth -cmatch '\A[0-9]{1,5}\z') {
+        $value = 0
+        if ([int]::TryParse($termWidth, $IntegerStyle, $Invariant, [ref]$value) -and $value -ge 1 -and $value -le 32767) {
+            return $value
+        }
     }
     if ($Host.Name -ne 'ConsoleHost') { return 0 }
     try {

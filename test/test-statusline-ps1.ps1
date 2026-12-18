@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   WIN-01 plus WIN-02 state regression and differential tests for statusline.ps1.
 
@@ -3545,6 +3545,7 @@ fi
     $agyNone = '{"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z","reset_in_seconds":0}'
     $agyGemini = '{"gemini-5h":' + $agyLive5 + ',"gemini-weekly":' + $agyLive7 + ',"3p-5h":' + $agyNone + ',"3p-weekly":' + $agyNone + '}'
     $agy3p = '{"gemini-5h":' + $agyNone + ',"gemini-weekly":' + $agyNone + ',"3p-5h":' + $agyLive5 + ',"3p-weekly":' + $agyLive7 + '}'
+    $agyArgon = '{"gemini-5h":' + $agyLive5 + ',"gemini-weekly":' + $agyLive7 + ',"gemini-argon-wtu-weekly":{"remaining_fraction":0.4,"reset_time":"' + $agyNow.AddSeconds(259200).ToString($agyIsoFmt, $Invariant) + '","reset_in_seconds":259200},"gemini-go-5h":' + $agyLive5 + '}'
     $agyFrac = '{"gemini-5h":{"remaining_fraction":0.5,"reset_time":"' + $agyNow.AddSeconds(7200).ToString("yyyy-MM-dd'T'HH:mm:ss'.123456789Z'", $Invariant) + '","reset_in_seconds":7200},"gemini-weekly":{"remaining_fraction":0.5,"reset_time":"' + $agyNow.AddSeconds(7200).ToString("yyyy-MM-dd'T'HH:mm:ss", $Invariant) + '","reset_in_seconds":7200}}'
     function New-AgyPayload([string]$Model, [string]$Quota, [string]$Extra) {
         return '{"product":"antigravity","session_id":"a68a158b-d5c0-444f-9c11-81a0ffb67c68","model":{"id":"' + $Model + '","display_name":"' + $Model + '","effort":"high"},' + $Extra + '"quota":' + $Quota + '}'
@@ -3556,6 +3557,9 @@ fi
         [pscustomobject]@{ Name='Claude model, no live 3p window'; Model='Claude Opus 5.5 (High)'; Quota=$agyGemini; Want=@() },
         [pscustomobject]@{ Name='Claude model, live 3p windows'; Model='Claude Opus 5.5 (High)'; Quota=$agy3p; Want=@('33%', '25%') },
         [pscustomobject]@{ Name='GPT model, live 3p windows'; Model='GPT-OSS 120B (Medium)'; Quota=$agy3p; Want=@('33%', '25%') },
+        [pscustomobject]@{ Name='other third-party model, live 3p windows'; Model='DeepSeek R1'; Quota=$agy3p; Want=@('33%', '25%') },
+        [pscustomobject]@{ Name='per-model Argon bucket only'; Model='Gemini 4 Argon'; Quota=$agyArgon; Want=@('60%') },
+        [pscustomobject]@{ Name='shared Gemini ignores Argon bucket'; Model='Gemini 4 Neon (High)'; Quota=$agyArgon; Want=@('33%', '25%') },
         [pscustomobject]@{ Name='fractional reset kept, offsetless reset dropped'; Model='Gemini 4 Neon (High)'; Quota=$agyFrac; Want=@('5h') },
         [pscustomobject]@{ Name='own rate_limits win'; Model='Gemini 4 Neon (High)'; Quota=$agyGemini; Extra=('"rate_limits":{"five_hour":{"used_percentage":50,"resets_at":' + ($agyNow.ToUnixTimeSeconds() + 3600) + '}},'); Want=@('50%') }
     )) {
@@ -3570,9 +3574,13 @@ fi
     }
     $agySubConfig = New-Config 'agy-subagents' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model subagents')), 'VL_CLOCK=off')
     $agySubRun = '{"name":"scout","role":"a","model":"Gemini 4 Hydrogen (High)","status":"running"}'
+    $agySubWait = '{"name":"scout","role":"w","model":"Gemini 4 Hydrogen (High)","status":"waiting"}'
     $agySubDone = '{"name":"scout","role":"b","model":"Gemini 4 Hydrogen (High)","status":"completed"}'
     foreach ($subCase in @(
         [pscustomobject]@{ Name='two running'; List=('[' + $agySubRun + ',' + $agySubRun + ',' + $agySubDone + ']'); Want=((Glyph 0x21C9) + ' 2') },
+        [pscustomobject]@{ Name='running and waiting'; List=('[' + $agySubRun + ',' + $agySubRun + ',' + $agySubWait + ',' + $agySubDone + ']'); Want=((Glyph 0x21C9) + ' 2 (1!)') },
+        [pscustomobject]@{ Name='waiting only'; List=('[' + $agySubWait + ',' + $agySubDone + ']'); Want=((Glyph 0x21C9) + ' 1!') },
+        [pscustomobject]@{ Name='wrong-case waiting'; List='[{"status":"Waiting"}]'; Want='' },
         [pscustomobject]@{ Name='one running'; List=('[' + $agySubRun + ']'); Want=((Glyph 0x21C9) + ' 1') },
         [pscustomobject]@{ Name='none running'; List=('[' + $agySubDone + ']'); Want='' },
         [pscustomobject]@{ Name='malformed'; List='{"status":"running"}'; Want='' },
@@ -3594,6 +3602,19 @@ fi
     $agyCostBash = Invoke-BashStatusline (New-AgyPayload 'Gemini 4 Neon (High)' $agyGemini) $agyCostConfig @{}
     Check 'agy shows no cost under VL_COST_ALWAYS_SHOW' (-not (Plain $agyCostPs.Stdout).Contains('$'))
     Check-Exact 'agy cost parity' $agyCostPs $agyCostBash
+    $agyStripConfig = New-Config 'agy-strip-effort' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model')), 'VL_CLOCK=off', 'VL_MODEL_STRIP_EFFORT=1')
+    foreach ($mName in @('Gemini 4 Neon (High)', 'Claude Opus 5.5 (High)', 'Orchestrator (Neon)')) {
+        $mJson = '{"product":"antigravity","model":{"display_name":"' + $mName + '"}}'
+        $psRun = Invoke-Statusline $mJson $agyStripConfig @{} '' 8000
+        $bashRun = Invoke-BashStatusline $mJson $agyStripConfig @{}
+        Check-Exact ('agy strip effort ' + $mName + ' parity') $psRun $bashRun
+    }
+    $agyTwConfig = New-Config 'agy-term-width' @('VL_LAYOUT=auto', ('VL_SEGMENTS=' + (Quote-FromConfigure 'dir model effort')), 'VL_CLOCK=off')
+    $twNarrow = '{"product":"antigravity","cwd":"C:/Users/alice/projects/coralline","model":{"display_name":"Gemini 4 Neon (High)","effort":"high"},"terminal_width":40}'
+    $twPs = Invoke-Statusline $twNarrow $agyTwConfig @{ COLUMNS = '' } '' 8000
+    $twBash = Invoke-BashStatusline $twNarrow $agyTwConfig @{ COLUMNS = '' }
+    Check 'agy terminal_width wraps narrow auto layout' (($twPs.Stdout -split "`n" | Where-Object { $_ -ne '' }).Count -ge 2)
+    Check-Exact 'agy terminal_width parity' $twPs $twBash
     foreach ($costCase in @(
         [pscustomobject]@{ Name='total_usd number'; Cost='{"total_usd":0.4217,"subagent_usd":0.1,"estimated":true}'; Want='$0.42' },
         [pscustomobject]@{ Name='total_usd string'; Cost='{"total_usd":"0.5"}'; Want='$0.50' },
