@@ -28,7 +28,7 @@ export interface State {
   cacheHit?: number;           // session prompt-cache hit ratio, 0..100
   cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
   toks?: number;               // decode rate, tok/s, of the last response that could be timed
-  toksFloor?: boolean;         // nothing timed yet: toks is a whole-request lower bound (≥)
+  toksFloor?: boolean;         // no measured rate held: toks is a whole-request lower bound (≥)
   ttft?: number;               // ms from the request leaving to its first streamed token
   balance?: number;            // API credit left in USD (pi quota adapters that report one)
   subagents?: number;          // subagents running now (pi-subagents' fleet)
