@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
 import type { SubTask } from "../render.ts";
-import { clean, decodeRate, fixedEven, modelShort, nextToks, renderSubRows, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
+import { clean, decodeRate, fixedEven, modelShort, nextToks, renderSubRows, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, shortDir, textWidth, trunc } from "../render.ts";
 
 const REPO = resolve(import.meta.dirname, "../..");
 
@@ -426,4 +426,10 @@ test("VL_CTX_CACHE_TOKENS=0 and VL_DISPLAY_HOME match statusline.sh", () => {
   assert.ok(!row.includes("cr:"), row);
   const sib = render(c0, { now: 0, width: 0, home: "/profile/home", cwd: "/Users/alice2/repo" })[0];
   assert.ok(sib.includes(" /Users/alice2/repo "), sib);
+  // Platform-aware Windows separator normalization and case-insensitive matching; POSIX stays strict.
+  assert.equal(shortDir("c:/users/alice/repo", "C:\\Users\\Alice\\", 4, true), "~/repo");
+  assert.equal(shortDir("C:/Users/Alice", "c:\\users\\alice", 4, true), "~");
+  assert.equal(shortDir("C:/Users/Alice2/repo", "C:\\Users\\Alice", 4, true), "C:/Users/Alice2/repo");
+  assert.equal(shortDir("/Users/Alice/repo", "/Users/alice", 4, false), "/Users/Alice/repo");
+  assert.equal(shortDir("/Users/a\\b/repo", "/Users/a\\b", 4, false), "~/repo");
 });

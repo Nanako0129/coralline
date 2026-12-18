@@ -192,7 +192,7 @@ $Defaults = [ordered]@{
 }
 
 $PathConfigKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-foreach ($key in @('VL_FLOAT_FILE', 'BURN_FILE', 'RL5H_FILE', 'RL7D_FILE')) { [void]$PathConfigKeys.Add($key) }
+foreach ($key in @('VL_FLOAT_FILE', 'BURN_FILE', 'RL5H_FILE', 'RL7D_FILE', 'VL_DISPLAY_HOME')) { [void]$PathConfigKeys.Add($key) }
 $ConfigKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($key in $Defaults.Keys) { [void]$ConfigKeys.Add([string]$key) }
 
