@@ -3608,15 +3608,19 @@ fi
         Check-Exact ('VL_DISPLAY_HOME ' + $dhCwd + ' parity') $dhPs $dhBash
     }
     $dhExpHome = Forward-Path (Join-Path $TempRoot 'runtime-home')
+    $dhBashHomeRun = Invoke-CapturedProcess $script:BashExe '--noprofile --norc -c "printf %s \"$HOME\""' '' (Runtime-Environment '' @{}) $Repo 5000
+    $dhExpBashHome = $dhBashHomeRun.Stdout.TrimEnd("`r", "`n")
     foreach ($dhSpec in @(
         [pscustomobject]@{ Name='HOME var'; Line='VL_DISPLAY_HOME="$HOME/code"' },
         [pscustomobject]@{ Name='tilde'; Line='VL_DISPLAY_HOME=~/code' }
     )) {
         $dhExpConfig = New-Config ('display-home-' + $dhSpec.Name.Replace(' ', '-')) @('VL_SEGMENTS=dir', 'VL_CLOCK=off', $dhSpec.Line)
-        $dhExpCwd = $dhExpHome + '/code/repo'
-        $dhExpJson = '{"cwd":"' + $dhExpCwd + '","workspace":{"current_dir":"' + $dhExpCwd + '"}}'
-        $dhExpPs = Invoke-Statusline $dhExpJson $dhExpConfig @{} '' 8000
-        $dhExpBash = Invoke-BashStatusline $dhExpJson $dhExpConfig @{}
+        $dhExpPsCwd = $dhExpHome + '/code/repo'
+        $dhExpBashCwd = $dhExpBashHome + '/code/repo'
+        $dhExpPsJson = '{"cwd":"' + $dhExpPsCwd + '","workspace":{"current_dir":"' + $dhExpPsCwd + '"}}'
+        $dhExpBashJson = '{"cwd":"' + $dhExpBashCwd + '","workspace":{"current_dir":"' + $dhExpBashCwd + '"}}'
+        $dhExpPs = Invoke-Statusline $dhExpPsJson $dhExpConfig @{} '' 8000
+        $dhExpBash = Invoke-BashStatusline $dhExpBashJson $dhExpConfig @{}
         Check ('VL_DISPLAY_HOME ' + $dhSpec.Name + ' expands to tilde') ((Plain $dhExpPs.Stdout).Contains(' ~/repo '))
         Check-Exact ('VL_DISPLAY_HOME ' + $dhSpec.Name + ' parity') $dhExpPs $dhExpBash
     }
