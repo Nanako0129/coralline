@@ -3599,11 +3599,14 @@ fi
     Check-Exact 'agy cost parity' $agyCostPs $agyCostBash
     $vimShortConfig = New-Config 'vim-short' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off')
     $vimFullConfig = New-Config 'vim-full' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off', 'VL_VIM_STYLE=full')
+    $vimUpperFullConfig = New-Config 'vim-upper-full' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off', 'VL_VIM_STYLE=FULL')
     foreach ($vc in @(
         [pscustomobject]@{ Name='normal short'; Mode='"NORMAL"'; Config=$vimShortConfig; Want=' N ' },
         [pscustomobject]@{ Name='insert short'; Mode='"insert"'; Config=$vimShortConfig; Want=' I ' },
         [pscustomobject]@{ Name='visual line short'; Mode='"VISUAL LINE"'; Config=$vimShortConfig; Want=' V ' },
         [pscustomobject]@{ Name='visual block full'; Mode='"VISUAL BLOCK"'; Config=$vimFullConfig; Want=' VISUAL ' },
+        [pscustomobject]@{ Name='upper FULL falls back to short'; Mode='"NORMAL"'; Config=$vimUpperFullConfig; Want=' N ' },
+        [pscustomobject]@{ Name='unsupported visual suffix hidden'; Mode='"VISUAL UNKNOWN"'; Config=$vimShortConfig; Want='' },
         [pscustomobject]@{ Name='unknown hidden'; Mode='"REPLACE"'; Config=$vimShortConfig; Want='' },
         [pscustomobject]@{ Name='non-string hidden'; Mode='123'; Config=$vimShortConfig; Want='' }
     )) {

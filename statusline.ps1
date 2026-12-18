@@ -3570,19 +3570,21 @@ function Add-EffortSegment {
 function Add-VimSegment {
     if ([string]::IsNullOrEmpty($vimMode)) { return }
     $bg = ''; $label = ''
+    $isFull = [string]::Equals($Cfg.VL_VIM_STYLE, 'full', [System.StringComparison]::Ordinal)
     if ([string]::Equals($vimMode, 'NORMAL', [System.StringComparison]::Ordinal)) {
         $bg = $Cfg.VL_BG_VIM_NORMAL
         if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_DIR }
-        if ($Cfg.VL_VIM_STYLE -eq 'full') { $label = 'NORMAL' } else { $label = 'N' }
+        if ($isFull) { $label = 'NORMAL' } else { $label = 'N' }
     } elseif ([string]::Equals($vimMode, 'INSERT', [System.StringComparison]::Ordinal)) {
         $bg = $Cfg.VL_BG_VIM_INSERT
         if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_GIT_OK }
-        if ($Cfg.VL_VIM_STYLE -eq 'full') { $label = 'INSERT' } else { $label = 'I' }
+        if ($isFull) { $label = 'INSERT' } else { $label = 'I' }
     } elseif ([string]::Equals($vimMode, 'VISUAL', [System.StringComparison]::Ordinal) -or
-              $vimMode.StartsWith('VISUAL ', [System.StringComparison]::Ordinal)) {
+              [string]::Equals($vimMode, 'VISUAL LINE', [System.StringComparison]::Ordinal) -or
+              [string]::Equals($vimMode, 'VISUAL BLOCK', [System.StringComparison]::Ordinal)) {
         $bg = $Cfg.VL_BG_VIM_VISUAL
         if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_STYLE }
-        if ($Cfg.VL_VIM_STYLE -eq 'full') { $label = 'VISUAL' } else { $label = 'V' }
+        if ($isFull) { $label = 'VISUAL' } else { $label = 'V' }
     } else {
         return
     }

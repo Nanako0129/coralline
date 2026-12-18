@@ -19,6 +19,7 @@ mkdir -p "$CLAUDE_CONFIG_DIR"
 
 printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="model vim"\n' > "$TMP/short.conf"
 printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="model vim"\nVL_VIM_STYLE="full"\n' > "$TMP/full.conf"
+printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="model vim"\nVL_VIM_STYLE="FULL"\n' > "$TMP/upper-full.conf"
 printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="model vim"\nVL_BG_VIM_NORMAL=67\nVL_BG_VIM_INSERT=65\nVL_BG_VIM_VISUAL=96\n' > "$TMP/bg.conf"
 printf 'VL_CLOCK=off\n' > "$TMP/default.conf"
 
@@ -47,10 +48,12 @@ check "VISUAL BLOCK renders V in short style"  " ◆ Opus  V "      "$(render '{
 check "NORMAL renders NORMAL in full style"    " ◆ Opus  NORMAL " "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"NORMAL"}}' "$TMP/full.conf")"
 check "INSERT renders INSERT in full style"    " ◆ Opus  INSERT " "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"INSERT"}}' "$TMP/full.conf")"
 check "VISUAL LINE renders VISUAL in full"     " ◆ Opus  VISUAL " "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"VISUAL LINE"}}' "$TMP/full.conf")"
+check "VL_VIM_STYLE=FULL falls back to short"  " ◆ Opus  N "      "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"NORMAL"}}' "$TMP/upper-full.conf")"
 
 check "missing vim object hides segment"       " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"}}' "$TMP/short.conf")"
 check "empty mode hides segment"               " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":""}}' "$TMP/short.conf")"
 check "unknown mode hides segment"             " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"REPLACE"}}' "$TMP/short.conf")"
+check "unsupported visual suffix hides"        " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"VISUAL UNKNOWN"}}' "$TMP/short.conf")"
 check "non-string mode hides segment"          " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":123}}' "$TMP/short.conf")"
 check "wrong-case key hides segment"           " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"Vim":{"mode":"NORMAL"}}' "$TMP/short.conf")"
 
