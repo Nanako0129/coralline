@@ -2839,7 +2839,7 @@ if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
     # listed until the turn ends, so only running and waiting ones are counted.
     ([member(.; "subagents") | arrays | .[] | objects | select(.status == "running")] | length),
     ([member(.; "subagents") | arrays | .[] | objects | select(.status == "waiting")] | length),
-    (member(.; "terminal_width") | if (type == "number") or (type == "string") then tostring else "" end),
+    (member(.; "terminal_width") | if type == "number" then (if floor == . and . >= 1 and . <= 32767 then (floor | tostring) else "" end) elif type == "string" then . else "" end),
     (member(.; "transcript_path") // ""),
     (member(.; "session_id") // "")
   ] | map(scrub) | join("\u001f")

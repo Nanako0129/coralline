@@ -2814,8 +2814,13 @@ if ($subList -is [System.Array]) {
 }
 $termWidth = ''
 $twNode = Get-ExactMember $J 'terminal_width'
-if ($twNode -is [string] -or $twNode -is [int] -or $twNode -is [long] -or $twNode -is [double] -or $twNode -is [decimal]) {
-    $termWidth = Remove-ControlChars (To-InvariantString $twNode)
+if ($twNode -is [int] -or $twNode -is [long] -or $twNode -is [double] -or $twNode -is [decimal]) {
+    $d = [double]$twNode
+    if (-not [double]::IsNaN($d) -and -not [double]::IsInfinity($d) -and [Math]::Floor($d) -eq $d -and $d -ge 1 -and $d -le 32767) {
+        $termWidth = To-InvariantString ([int]$d)
+    }
+} elseif ($twNode -is [string]) {
+    $termWidth = Remove-ControlChars $twNode
 }
 $effortNode = Get-JsonPath $J @('effort', 'level')
 if ($null -eq $effortNode -or ($effortNode -is [bool] -and -not $effortNode)) {   # jq //: agy puts effort on the model

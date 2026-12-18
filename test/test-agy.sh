@@ -175,15 +175,21 @@ check "empty store path writes nothing in cwd" "" "$(ls -A "$TMP/cwd")"
 
 # terminal_width fallback when COLUMNS is unset (agy runs without a controlling TTY).
 printf 'VL_CLOCK=off\nVL_LAYOUT=auto\nVL_SEGMENTS="dir model effort"\n' > "$TMP/twconf"
+mkdir -p "$TMP/notty"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/notty/stty"
+chmod +x "$TMP/notty/stty"
 tw_lines() {  # $1=terminal_width JSON value $2=COLUMNS override (unset when empty) → line count
   local payload="{\"product\":\"antigravity\",\"cwd\":\"/Users/alice/projects/coralline\",\"model\":{\"display_name\":\"Gemini 4 Neon (High)\",\"effort\":\"high\"},\"terminal_width\":$1}"
   if [ -n "${2:-}" ]; then
     printf '%s' "$payload" | CORALLINE_NO_SAMPLE=1 CORALLINE_CONFIG="$TMP/twconf" COLUMNS="$2" "$BASH" "$SCRIPT" | wc -l | tr -d ' '
   else
-    printf '%s' "$payload" | env -u COLUMNS CORALLINE_NO_SAMPLE=1 CORALLINE_CONFIG="$TMP/twconf" "$BASH" "$SCRIPT" | wc -l | tr -d ' '
+    printf '%s' "$payload" | env -u COLUMNS PATH="$TMP/notty:$PATH" CORALLINE_NO_SAMPLE=1 CORALLINE_CONFIG="$TMP/twconf" "$BASH" "$SCRIPT" | wc -l | tr -d ' '
   fi
 }
 check "terminal_width wraps narrow auto layout"        "2" "$(tw_lines 40)"
+check "terminal_width accepts integral float 40.0"     "2" "$(tw_lines 40.0)"
+check "terminal_width accepts scientific integer 4e1"  "2" "$(tw_lines 4e1)"
+check "terminal_width rejects fractional 40.5"         "1" "$(tw_lines 40.5)"
 check "terminal_width keeps wide auto layout single"   "1" "$(tw_lines 200)"
 check "COLUMNS wins over terminal_width"               "1" "$(tw_lines 40 200)"
 check "non-numeric terminal_width stays on one line"   "1" "$(tw_lines '"wide"')"

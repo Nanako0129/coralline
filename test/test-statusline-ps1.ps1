@@ -3610,11 +3610,13 @@ fi
         Check-Exact ('agy strip effort ' + $mName + ' parity') $psRun $bashRun
     }
     $agyTwConfig = New-Config 'agy-term-width' @('VL_LAYOUT=auto', ('VL_SEGMENTS=' + (Quote-FromConfigure 'dir model effort')), 'VL_CLOCK=off')
-    $twNarrow = '{"product":"antigravity","cwd":"C:/Users/alice/projects/coralline","model":{"display_name":"Gemini 4 Neon (High)","effort":"high"},"terminal_width":40}'
-    $twPs = Invoke-Statusline $twNarrow $agyTwConfig @{ COLUMNS = '' } '' 8000
-    $twBash = Invoke-BashStatusline $twNarrow $agyTwConfig @{ COLUMNS = '' }
-    Check 'agy terminal_width wraps narrow auto layout' (($twPs.Stdout -split "`n" | Where-Object { $_ -ne '' }).Count -ge 2)
-    Check-Exact 'agy terminal_width parity' $twPs $twBash
+    foreach ($twVal in @('40', '40.0', '4e1')) {
+        $twNarrow = '{"product":"antigravity","cwd":"C:/Users/alice/projects/coralline","model":{"display_name":"Gemini 4 Neon (High)","effort":"high"},"terminal_width":' + $twVal + '}'
+        $twPs = Invoke-Statusline $twNarrow $agyTwConfig @{ COLUMNS = '' } '' 8000
+        $twBash = Invoke-BashStatusline $twNarrow $agyTwConfig @{ COLUMNS = '' }
+        Check ('agy terminal_width ' + $twVal + ' wraps narrow auto layout') (($twPs.Stdout -split "`n" | Where-Object { $_ -ne '' }).Count -ge 2)
+        Check-Exact ('agy terminal_width ' + $twVal + ' parity') $twPs $twBash
+    }
     foreach ($costCase in @(
         [pscustomobject]@{ Name='total_usd number'; Cost='{"total_usd":0.4217,"subagent_usd":0.1,"estimated":true}'; Want='$0.42' },
         [pscustomobject]@{ Name='total_usd string'; Cost='{"total_usd":"0.5"}'; Want='$0.50' },
