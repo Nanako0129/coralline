@@ -55,6 +55,8 @@ check "empty mode hides segment"               " ◆ Opus "         "$(render '{
 check "unknown mode hides segment"             " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"REPLACE"}}' "$TMP/short.conf")"
 check "unsupported visual suffix hides"        " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"VISUAL UNKNOWN"}}' "$TMP/short.conf")"
 check "non-string mode hides segment"          " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":123}}' "$TMP/short.conf")"
+check "control char in mode hides segment"     " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"NOR\nMAL"}}' "$TMP/short.conf")"
+check "non-ASCII long-s mode hides segment"    " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"vim":{"mode":"in\u017fert"}}' "$TMP/short.conf")"
 check "wrong-case key hides segment"           " ◆ Opus "         "$(render '{"model":{"display_name":"Opus"},"Vim":{"mode":"NORMAL"}}' "$TMP/short.conf")"
 
 check "custom VL_BG_VIM_NORMAL applies bg 67"  yes "$(has ';5;67m' "$(render_raw '{"model":{"display_name":"Opus"},"vim":{"mode":"NORMAL"}}' "$TMP/bg.conf")")"

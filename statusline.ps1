@@ -2848,7 +2848,7 @@ $vimMode = ''
 $vimObj = Get-ExactMember $J 'vim'
 if ($vimObj -is [pscustomobject]) {
     $vmNode = Get-ExactMember $vimObj 'mode'
-    if ($vmNode -is [string]) { $vimMode = (Remove-ControlChars $vmNode).ToUpperInvariant() }
+    if ($vmNode -is [string] -and $vmNode -cmatch '\A[A-Za-z ]+\z') { $vimMode = $vmNode.ToUpperInvariant() }
 }
 $effortNode = Get-JsonPath $J @('effort', 'level')
 if ($null -eq $effortNode -or ($effortNode -is [bool] -and -not $effortNode)) {   # jq //: agy puts effort on the model
