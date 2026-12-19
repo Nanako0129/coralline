@@ -3634,18 +3634,40 @@ fi
     $dhBashHomeRun = Invoke-CapturedProcess $script:BashExe '--noprofile --norc -c "printf %s \"$HOME\""' '' (Runtime-Environment '' @{}) $Repo 5000
     $dhExpBashHome = $dhBashHomeRun.Stdout.TrimEnd("`r", "`n")
     foreach ($dhSpec in @(
-        [pscustomobject]@{ Name='HOME var'; Line='VL_DISPLAY_HOME="$HOME/code"' },
-        [pscustomobject]@{ Name='tilde'; Line='VL_DISPLAY_HOME=~/code' }
+        [pscustomobject]@{ Name='HOME var'; Line='VL_DISPLAY_HOME="$HOME/code"'; Sub='/code/repo' },
+        [pscustomobject]@{ Name='tilde'; Line='VL_DISPLAY_HOME=~/code'; Sub='/code/repo' },
+        [pscustomobject]@{ Name='tilde unquoted slash'; Line='VL_DISPLAY_HOME=~/"code"'; Sub='/code/repo' },
+        [pscustomobject]@{ Name='bare tilde'; Line='VL_DISPLAY_HOME=~'; Sub='/repo' }
     )) {
         $dhExpConfig = New-Config ('display-home-' + $dhSpec.Name.Replace(' ', '-')) @('VL_SEGMENTS=dir', 'VL_CLOCK=off', $dhSpec.Line)
-        $dhExpPsCwd = $dhExpHome + '/code/repo'
-        $dhExpBashCwd = $dhExpBashHome + '/code/repo'
+        $dhExpPsCwd = $dhExpHome + $dhSpec.Sub
+        $dhExpBashCwd = $dhExpBashHome + $dhSpec.Sub
         $dhExpPsJson = '{"cwd":"' + $dhExpPsCwd + '","workspace":{"current_dir":"' + $dhExpPsCwd + '"}}'
         $dhExpBashJson = '{"cwd":"' + $dhExpBashCwd + '","workspace":{"current_dir":"' + $dhExpBashCwd + '"}}'
         $dhExpPs = Invoke-Statusline $dhExpPsJson $dhExpConfig @{} '' 8000
         $dhExpBash = Invoke-BashStatusline $dhExpBashJson $dhExpConfig @{}
         Check ('VL_DISPLAY_HOME ' + $dhSpec.Name + ' expands to tilde') ((Plain $dhExpPs.Stdout).Contains(' ~/repo '))
         Check-Exact ('VL_DISPLAY_HOME ' + $dhSpec.Name + ' parity') $dhExpPs $dhExpBash
+    }
+    foreach ($dhNoExp in @(
+        [pscustomobject]@{ Name='tilde quoted slash'; Line='VL_DISPLAY_HOME=~"/code"'; Sub='/code/repo'; Lit='~/code/repo' },
+        [pscustomobject]@{ Name='tilde escaped slash'; Line='VL_DISPLAY_HOME=~\/code'; Sub='/code/repo'; Lit='~/code/repo' },
+        [pscustomobject]@{ Name='tilde empty quote'; Line='VL_DISPLAY_HOME=~""'; Sub='/repo'; Lit='~/repo' }
+    )) {
+        $dhNoExpConfig = New-Config ('display-home-' + $dhNoExp.Name.Replace(' ', '-')) @('VL_SEGMENTS=dir', 'VL_CLOCK=off', $dhNoExp.Line)
+        $dhNoExpPsCwd = $dhExpHome + $dhNoExp.Sub
+        $dhNoExpBashCwd = $dhExpBashHome + $dhNoExp.Sub
+        $dhNoExpPsJson = '{"cwd":"' + $dhNoExpPsCwd + '","workspace":{"current_dir":"' + $dhNoExpPsCwd + '"}}'
+        $dhNoExpBashJson = '{"cwd":"' + $dhNoExpBashCwd + '","workspace":{"current_dir":"' + $dhNoExpBashCwd + '"}}'
+        $dhNoExpPs = Invoke-Statusline $dhNoExpPsJson $dhNoExpConfig @{} '' 8000
+        $dhNoExpBash = Invoke-BashStatusline $dhNoExpBashJson $dhNoExpConfig @{}
+        Check ('VL_DISPLAY_HOME ' + $dhNoExp.Name + ' does not expand home in ps1') (-not (Plain $dhNoExpPs.Stdout).Contains(' ~/repo '))
+        Check ('VL_DISPLAY_HOME ' + $dhNoExp.Name + ' does not expand home in bash') (-not (Plain $dhNoExpBash.Stdout).Contains(' ~/repo '))
+        $dhLitJson = '{"cwd":"' + $dhNoExp.Lit + '","workspace":{"current_dir":"' + $dhNoExp.Lit + '"}}'
+        $dhLitPsRun = Invoke-Statusline $dhLitJson $dhNoExpConfig @{} '' 8000
+        $dhLitBashRun = Invoke-BashStatusline $dhLitJson $dhNoExpConfig @{}
+        Check ('VL_DISPLAY_HOME ' + $dhNoExp.Name + ' matches literal prefix') ((Plain $dhLitPsRun.Stdout).Contains(' ~/repo '))
+        Check-Exact ('VL_DISPLAY_HOME ' + $dhNoExp.Name + ' literal parity') $dhLitPsRun $dhLitBashRun
     }
     $dhLitConfig = New-Config 'display-home-tilde-user' @('VL_SEGMENTS=model', 'VL_CLOCK=off', 'VL_BG_MODEL=55', "VL_DISPLAY_HOME='~alice'")
     $dhLitPs = Invoke-Statusline '{"model":{"display_name":"Opus"}}' $dhLitConfig @{} '' 8000

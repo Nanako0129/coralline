@@ -418,13 +418,14 @@ function Decode-ShellWord([string]$Text, [bool]$PathContext) {
     }
 
     if (-not $started) { return [pscustomobject]@{ Success = $false; Value = '' } }
+    $wordEnd = $i
     while ($i -lt $Text.Length -and ($Text[$i] -eq ' ' -or $Text[$i] -eq "`t")) { $i++ }
     if ($i -lt $Text.Length -and $Text[$i] -ne '#') { return [pscustomobject]@{ Success = $false; Value = '' } }
 
     try { $value = $StrictUtf8.GetString($bytes.ToArray()) } catch { return [pscustomobject]@{ Success = $false; Value = '' } }
-    if ($PathContext -and $Text.StartsWith('~', [System.StringComparison]::Ordinal) -and $value.StartsWith('~', [System.StringComparison]::Ordinal)) {
-        if ($value -eq '~') { $value = $HomeDir }
-        elseif ($value.StartsWith('~/', [System.StringComparison]::Ordinal) -or $value.StartsWith('~\', [System.StringComparison]::Ordinal)) {
+    if ($PathContext -and $Text[0] -eq '~') {
+        if ($wordEnd -eq 1) { $value = $HomeDir }
+        elseif ($wordEnd -gt 1 -and $Text[1] -eq '/') {
             $value = $HomeDir.TrimEnd('\', '/') + $value.Substring(1)
         }
     }
