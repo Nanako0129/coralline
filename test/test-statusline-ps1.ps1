@@ -3608,6 +3608,8 @@ fi
         [pscustomobject]@{ Name='upper FULL falls back to short'; Mode='"NORMAL"'; Config=$vimUpperFullConfig; Want=' N ' },
         [pscustomobject]@{ Name='unsupported visual suffix hidden'; Mode='"VISUAL UNKNOWN"'; Config=$vimShortConfig; Want='' },
         [pscustomobject]@{ Name='unknown hidden'; Mode='"REPLACE"'; Config=$vimShortConfig; Want='' },
+        [pscustomobject]@{ Name='control char hidden'; Mode='"NOR\nMAL"'; Config=$vimShortConfig; Want='' },
+        [pscustomobject]@{ Name='non-ASCII long-s hidden'; Mode='"in\u017fert"'; Config=$vimShortConfig; Want='' },
         [pscustomobject]@{ Name='non-string hidden'; Mode='123'; Config=$vimShortConfig; Want='' }
     )) {
         $vJson = '{"model":{"display_name":"Opus"},"vim":{"mode":' + $vc.Mode + '}}'

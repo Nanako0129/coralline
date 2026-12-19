@@ -2805,7 +2805,7 @@ if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
     # agy lists the subagents of the conversation in the payload; finished ones stay
     # listed until the turn ends, so only the running ones are counted.
     ([member(.; "subagents") | arrays | .[] | objects | select(.status == "running")] | length),
-    (member(member(.; "vim"); "mode") | if type == "string" then ascii_upcase else "" end),
+    (member(member(.; "vim"); "mode") | if type == "string" and (scrub == .) then ascii_upcase else "" end),
     (member(.; "transcript_path") // ""),
     (member(.; "session_id") // "")
   ] | map(scrub) | join("\u001f")
