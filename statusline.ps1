@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   coralline - native Windows PowerShell statusline for Claude Code.
 
@@ -106,9 +106,11 @@ $Defaults = [ordered]@{
     VL_CLOCK = '12h'
     VL_CLOCK_SECONDS = '1'
     VL_PATH_DEPTH = '4'
+    VL_DISPLAY_HOME = ''
     VL_NAME_MAX = '0'
     VL_COST_DECIMALS = '2'
     VL_CTX_ALWAYS_SHOW = '0'
+    VL_CTX_CACHE_TOKENS = '1'
     VL_COST_ALWAYS_SHOW = '0'
     VL_WARN_PCT = '50'
     VL_HOT_PCT = '75'
@@ -189,7 +191,7 @@ $Defaults = [ordered]@{
 }
 
 $PathConfigKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-foreach ($key in @('VL_FLOAT_FILE', 'BURN_FILE', 'RL5H_FILE', 'RL7D_FILE')) { [void]$PathConfigKeys.Add($key) }
+foreach ($key in @('VL_FLOAT_FILE', 'BURN_FILE', 'RL5H_FILE', 'RL7D_FILE', 'VL_DISPLAY_HOME')) { [void]$PathConfigKeys.Add($key) }
 $ConfigKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($key in $Defaults.Keys) { [void]$ConfigKeys.Add([string]$key) }
 
@@ -415,15 +417,16 @@ function Decode-ShellWord([string]$Text, [bool]$PathContext) {
     }
 
     if (-not $started) { return [pscustomobject]@{ Success = $false; Value = '' } }
+    $wordEnd = $i
     while ($i -lt $Text.Length -and ($Text[$i] -eq ' ' -or $Text[$i] -eq "`t")) { $i++ }
     if ($i -lt $Text.Length -and $Text[$i] -ne '#') { return [pscustomobject]@{ Success = $false; Value = '' } }
 
     try { $value = $StrictUtf8.GetString($bytes.ToArray()) } catch { return [pscustomobject]@{ Success = $false; Value = '' } }
-    if ($PathContext -and $value.StartsWith('~', [System.StringComparison]::Ordinal)) {
-        if ($value -eq '~') { $value = $HomeDir }
-        elseif ($value.StartsWith('~/', [System.StringComparison]::Ordinal) -or $value.StartsWith('~\', [System.StringComparison]::Ordinal)) {
+    if ($PathContext -and $Text[0] -eq '~') {
+        if ($wordEnd -eq 1) { $value = $HomeDir }
+        elseif ($wordEnd -gt 1 -and $Text[1] -eq '/') {
             $value = $HomeDir.TrimEnd('\', '/') + $value.Substring(1)
-        } else { return [pscustomobject]@{ Success = $false; Value = '' } }
+        }
     }
     return [pscustomobject]@{ Success = $true; Value = $value }
 }
@@ -2773,7 +2776,9 @@ $ProbeCwd = ConvertTo-ProbePath $cwd
 function Get-DisplayPath([string]$Path) {
     if ([string]::IsNullOrEmpty($Path)) { return '' }
     $short = $Path.Replace('\', '/')
-    $homeFwd = $HomeDir.Replace('\', '/').TrimEnd('/')
+    $dispHome = $Cfg.VL_DISPLAY_HOME
+    if ([string]::IsNullOrEmpty($dispHome)) { $dispHome = $HomeDir }
+    $homeFwd = $dispHome.Replace('\', '/').TrimEnd('/')
     if (-not [string]::IsNullOrEmpty($homeFwd)) {
         if ($short.Equals($homeFwd, [System.StringComparison]::OrdinalIgnoreCase)) { $short = '~' }
         elseif ($short.StartsWith($homeFwd + '/', [System.StringComparison]::OrdinalIgnoreCase)) { $short = '~' + $short.Substring($homeFwd.Length) }
@@ -3566,9 +3571,13 @@ function Add-CtxSegment {
     $dfg = Get-Fg $Cfg.VL_FG_DIM
     $ti = Format-Tok $tokIn
     $to = Format-Tok $tokOut
-    $tcr = Format-Tok $tokCr
-    $tcw = Format-Tok $tokCw
-    Push-Segment $Cfg.VL_BG_CTX "${pfg} $($Cfg.VL_CTX_GLYPH) ${bar} ${pct}% ${dfg}$($G.Up)${ti} $($G.Down)${to} cr:${tcr} cw:${tcw} "
+    if ($Cfg.VL_CTX_CACHE_TOKENS -eq '0') {
+        Push-Segment $Cfg.VL_BG_CTX "${pfg} $($Cfg.VL_CTX_GLYPH) ${bar} ${pct}% ${dfg}$($G.Up)${ti} $($G.Down)${to} "
+    } else {
+        $tcr = Format-Tok $tokCr
+        $tcw = Format-Tok $tokCw
+        Push-Segment $Cfg.VL_BG_CTX "${pfg} $($Cfg.VL_CTX_GLYPH) ${bar} ${pct}% ${dfg}$($G.Up)${ti} $($G.Down)${to} cr:${tcr} cw:${tcw} "
+    }
 }
 
 function Add-CacheSegment {

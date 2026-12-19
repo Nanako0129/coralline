@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConf, parseDump, resolveConf } from "../config.ts";
 import type { SubTask } from "../render.ts";
-import { clean, decodeRate, fixedEven, modelShort, renderSubRows, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, textWidth, trunc } from "../render.ts";
+import { clean, decodeRate, fixedEven, modelShort, renderSubRows, fmtCountdown, fmtDuration, fmtTok, parseGitStatus, render, round0, shortDir, textWidth, trunc } from "../render.ts";
 
 const REPO = resolve(import.meta.dirname, "../..");
 
@@ -399,4 +399,23 @@ test("decodeRate: hidden reasoning and tool-call bursts never inflate tok/s", ()
   assert.equal(rate({ out: 0 }), undefined);
   assert.equal(rate({ firstDelta: 0 }), undefined);
   assert.equal(rate({ end: 701, respStart: 0 }), undefined);
+});
+
+test("VL_CTX_CACHE_TOKENS=0 and VL_DISPLAY_HOME match statusline.sh", () => {
+  const c0 = resolveConf({ VL_SEGMENTS: "dir ctx", VL_CLOCK: "off", VL_ASCII: "1", VL_CTX_CACHE_TOKENS: "0", VL_DISPLAY_HOME: "/Users/alice/" });
+  const row = render(c0, {
+    now: 0, width: 0, home: "/profile/home", cwd: "/Users/alice/repo",
+    ctxPct: 25, tok: { input: 12000, output: 3000, cacheRead: 9000, cacheWrite: 1000 },
+  })[0];
+  assert.ok(row.includes(" ~/repo "), row);
+  assert.ok(row.includes("↑12.0k ↓3.0k "), row);
+  assert.ok(!row.includes("cr:"), row);
+  const sib = render(c0, { now: 0, width: 0, home: "/profile/home", cwd: "/Users/alice2/repo" })[0];
+  assert.ok(sib.includes(" /Users/alice2/repo "), sib);
+  // Platform-aware Windows separator normalization and case-insensitive matching; POSIX stays strict.
+  assert.equal(shortDir("c:/users/alice/repo", "C:\\Users\\Alice\\", 4, true), "~/repo");
+  assert.equal(shortDir("C:/Users/Alice", "c:\\users\\alice", 4, true), "~");
+  assert.equal(shortDir("C:/Users/Alice2/repo", "C:\\Users\\Alice", 4, true), "C:/Users/Alice2/repo");
+  assert.equal(shortDir("/Users/Alice/repo", "/Users/alice", 4, false), "/Users/Alice/repo");
+  assert.equal(shortDir("/Users/a\\b/repo", "/Users/a\\b", 4, false), "~/repo");
 });

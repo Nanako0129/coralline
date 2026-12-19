@@ -248,8 +248,10 @@ Bash 讀取 `~/.claude/coralline.conf`，原生 renderer 也能讀同一個檔�
 | `VL_BAR_FILL` / `VL_BAR_EMPTY` | `▰` / `▱` | 量表字符 |
 | `VL_CTX_GLYPH` / `VL_PROJECT_GLYPH` / `VL_CACHE_GLYPH` | `⬡` / `⬢` / `⛁` | context、project 與 cache 字符 |
 | `VL_PATH_DEPTH` / `VL_NAME_MAX` | `4` / `0` | 路徑摺疊與選用的名稱截斷 |
+| `VL_DISPLAY_HOME` | `""` | 在 `dir` 區段將此目錄前綴縮寫為 `~` 而非 `$HOME`（適用於隔離的 profile 目錄） |
 | `VL_COST_DECIMALS` | `2` | 費用顯示精度 |
 | `VL_CTX_ALWAYS_SHOW` / `VL_COST_ALWAYS_SHOW` | `0` / `0` | 把有效但缺失／空白的 context 或 cost 顯示為零 |
+| `VL_CTX_CACHE_TOKENS` | `1` | 設為 `0` 可隱藏 `ctx` 區段裡的 `cr:`／`cw:` 快取 token 數 |
 | `VL_WARN_PCT` / `VL_HOT_PCT` | `50` / `75` | 量表變色門檻 |
 | `VL_ASCII` | `0` | 設為 `1` 停用 Nerd Font 字符 |
 | `VL_RUNTIME_PROBE` | `0` | 無 pin 時讓 `node` 與 `python` 偵測 `PATH`；每次 render 會增加 fork |
