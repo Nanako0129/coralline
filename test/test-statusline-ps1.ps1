@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   WIN-01 plus WIN-02 state regression and differential tests for statusline.ps1.
 
@@ -573,7 +573,7 @@ esac
     Check 'reparse validation precedes config read' ($source.IndexOf('Test-SafeRegularFile $Path') -lt $source.IndexOf('Read-StrictUtf8File $Path'))
     Check 'Bash oracle main extraction contains central scrub' ($bashSource.Contains('] | map(scrub) | join('))
 
-    $expectedRegistry = @('burn','cache','clock','cost','ctx','dir','duration','effort','git','limit5h','limit7d','lines','model','node','project','python','stash','style','subagents','toks','ttft')
+    $expectedRegistry = @('burn','cache','clock','cost','ctx','dir','duration','effort','git','limit5h','limit7d','lines','model','node','project','python','stash','style','subagents','toks','ttft','vim')
     $builderBlock = [regex]::Match($source, '(?s)\$SegmentBuilders = \[ordered\]@\{(.*?)\n\}').Groups[1].Value
     $actualRegistry = @([regex]::Matches($builderBlock, '(?m)^    ([A-Za-z0-9]+) =') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
     Check 'closed PowerShell registry equals WIN-02 inventory' (($actualRegistry -join ' ') -eq (($expectedRegistry | Sort-Object) -join ' '))
@@ -1435,6 +1435,8 @@ fi
     # subagents: agy lists the subagents of the conversation; one running entry shows the pill.
     $subagentsPayload = Clone-Object $basePayload
     Add-Member -InputObject $subagentsPayload -NotePropertyName subagents -NotePropertyValue @([pscustomobject]@{ name='scout'; model='Gemini 4 Hydrogen (High)'; status='running' }) -Force
+    $vimPayload = Clone-Object $basePayload
+    Add-Member -InputObject $vimPayload -NotePropertyName vim -NotePropertyValue ([pscustomobject]@{ mode='NORMAL' }) -Force
     $segmentCases = [ordered]@{
         burn = [pscustomobject]@{ Show=@('VL_SEGMENTS=burn','VL_CLOCK=off'); Needle=((Glyph 0x2197) + ' 7d ' + (Glyph 0x21E2)); Payload=$burnPayload; Environment=@{CORALLINE_TEST_NOW='1000000'}; Suppress={ param($p) $p.rate_limits.five_hour.used_percentage=$null; $p.rate_limits.seven_day.used_percentage=$null; $p }; SuppressConfig=$baseConfigLines + 'VL_SEGMENTS=burn' }
         # The payload's expires_at (1000300) is 300s past the pinned CORALLINE_TEST_NOW,
@@ -1459,6 +1461,7 @@ fi
         subagents = [pscustomobject]@{ Show=@('VL_SEGMENTS=subagents','VL_CLOCK=off'); Needle=((Glyph 0x21C9) + ' 1'); Payload=$subagentsPayload; Suppress={ param($p) $p.subagents[0].status='completed'; $p }; SuppressConfig=$baseConfigLines + 'VL_SEGMENTS=subagents' }
         toks = [pscustomobject]@{ Show=@('VL_SEGMENTS=toks','VL_CLOCK=off'); Needle=((Glyph 0x2026) + ' tok/s'); Payload=$toksPayload; Environment=@{CLAUDE_CONFIG_DIR=$toksTableDir}; Suppress={ param($p) $p.cost.total_api_duration_ms=0; $p }; SuppressConfig=$baseConfigLines + 'VL_SEGMENTS=toks' }
         ttft = [pscustomobject]@{ Show=@('VL_SEGMENTS=ttft','VL_CLOCK=off'); Needle=((Glyph 0xF251) + ' 2.4s'); Payload=$toksPayload; Environment=@{CLAUDE_CONFIG_DIR=$ttftTableDir}; Suppress={ param($p) $p.cost.total_api_duration_ms=0; $p }; SuppressConfig=$baseConfigLines + 'VL_SEGMENTS=ttft' }
+        vim = [pscustomobject]@{ Show=@('VL_SEGMENTS=vim','VL_CLOCK=off'); Needle=' N '; Payload=$vimPayload; Suppress={ param($p) $p.vim.mode=''; $p }; SuppressConfig=$baseConfigLines + 'VL_SEGMENTS=vim' }
     }
 
     foreach ($name in $expectedRegistry) {
@@ -3594,6 +3597,27 @@ fi
     $agyCostBash = Invoke-BashStatusline (New-AgyPayload 'Gemini 4 Neon (High)' $agyGemini) $agyCostConfig @{}
     Check 'agy shows no cost under VL_COST_ALWAYS_SHOW' (-not (Plain $agyCostPs.Stdout).Contains('$'))
     Check-Exact 'agy cost parity' $agyCostPs $agyCostBash
+    $vimShortConfig = New-Config 'vim-short' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off')
+    $vimFullConfig = New-Config 'vim-full' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off', 'VL_VIM_STYLE=full')
+    $vimUpperFullConfig = New-Config 'vim-upper-full' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off', 'VL_VIM_STYLE=FULL')
+    foreach ($vc in @(
+        [pscustomobject]@{ Name='normal short'; Mode='"NORMAL"'; Config=$vimShortConfig; Want=' N ' },
+        [pscustomobject]@{ Name='insert short'; Mode='"insert"'; Config=$vimShortConfig; Want=' I ' },
+        [pscustomobject]@{ Name='visual line short'; Mode='"VISUAL LINE"'; Config=$vimShortConfig; Want=' V ' },
+        [pscustomobject]@{ Name='visual block full'; Mode='"VISUAL BLOCK"'; Config=$vimFullConfig; Want=' VISUAL ' },
+        [pscustomobject]@{ Name='upper FULL falls back to short'; Mode='"NORMAL"'; Config=$vimUpperFullConfig; Want=' N ' },
+        [pscustomobject]@{ Name='unsupported visual suffix hidden'; Mode='"VISUAL UNKNOWN"'; Config=$vimShortConfig; Want='' },
+        [pscustomobject]@{ Name='unknown hidden'; Mode='"REPLACE"'; Config=$vimShortConfig; Want='' },
+        [pscustomobject]@{ Name='control char hidden'; Mode='"NOR\nMAL"'; Config=$vimShortConfig; Want='' },
+        [pscustomobject]@{ Name='non-ASCII long-s hidden'; Mode='"in\u017fert"'; Config=$vimShortConfig; Want='' },
+        [pscustomobject]@{ Name='non-string hidden'; Mode='123'; Config=$vimShortConfig; Want='' }
+    )) {
+        $vJson = '{"model":{"display_name":"Opus"},"vim":{"mode":' + $vc.Mode + '}}'
+        $vPs = Invoke-Statusline $vJson $vc.Config @{} '' 8000
+        $vBash = Invoke-BashStatusline $vJson $vc.Config @{}
+        if ($vc.Want) { Check ('vim ' + $vc.Name) ((Plain $vPs.Stdout).Contains($vc.Want)) }
+        Check-Exact ('vim ' + $vc.Name + ' parity') $vPs $vBash
+    }
     foreach ($costCase in @(
         [pscustomobject]@{ Name='total_usd number'; Cost='{"total_usd":0.4217,"subagent_usd":0.1,"estimated":true}'; Want='$0.42' },
         [pscustomobject]@{ Name='total_usd string'; Cost='{"total_usd":"0.5"}'; Want='$0.50' },
