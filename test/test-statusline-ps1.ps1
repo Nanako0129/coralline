@@ -3621,13 +3621,20 @@ fi
     $ctxPayloadJson = '{"context_window":{"used_percentage":25,"total_input_tokens":12000,"total_output_tokens":3000,"current_usage":{"cache_read_input_tokens":9000,"cache_creation_input_tokens":1000}}}'
     $ctxPs = Invoke-Statusline $ctxPayloadJson $ctxNoCacheConfig @{} '' 8000
     $ctxBash = Invoke-BashStatusline $ctxPayloadJson $ctxNoCacheConfig @{}
-    Check 'VL_CTX_CACHE_TOKENS=0 hides cr:/cw:' (-not (Plain $ctxPs.Stdout).Contains('cr:'))
+    Check 'VL_CTX_CACHE_TOKENS=0 hides cr:/cw:' (-not (Plain $ctxPs.Stdout).Contains('cr:') -and -not (Plain $ctxPs.Stdout).Contains('cw:'))
+    Check 'VL_CTX_CACHE_TOKENS=0 keeps the gauge and in/out tokens' ((Plain $ctxPs.Stdout).Contains('25% ' + (Glyph 0x2191) + '12.0k ' + (Glyph 0x2193) + '3.0k '))
     Check-Exact 'VL_CTX_CACHE_TOKENS=0 parity' $ctxPs $ctxBash
     $dispHomeConfig = New-Config 'display-home' @('VL_SEGMENTS=dir', 'VL_CLOCK=off', 'VL_DISPLAY_HOME=/Users/alice/')
-    foreach ($dhCwd in @('/Users/alice/repo', '/Users/alice', '/Users/alice2/repo')) {
+    foreach ($dhCase in @(
+        [pscustomobject]@{ Cwd='/Users/alice/repo'; Want=' ~/repo ' },
+        [pscustomobject]@{ Cwd='/Users/alice'; Want=' ~ ' },
+        [pscustomobject]@{ Cwd='/Users/alice2/repo'; Want=' /Users/alice2/repo ' }
+    )) {
+        $dhCwd = $dhCase.Cwd
         $dhJson = '{"cwd":"' + $dhCwd + '","workspace":{"current_dir":"' + $dhCwd + '"}}'
         $dhPs = Invoke-Statusline $dhJson $dispHomeConfig @{} '' 8000
         $dhBash = Invoke-BashStatusline $dhJson $dispHomeConfig @{}
+        Check ('VL_DISPLAY_HOME ' + $dhCwd + ' text') ((Plain $dhPs.Stdout).Contains($dhCase.Want))
         Check-Exact ('VL_DISPLAY_HOME ' + $dhCwd + ' parity') $dhPs $dhBash
     }
     $dhExpHome = Forward-Path (Join-Path $TempRoot 'runtime-home')
