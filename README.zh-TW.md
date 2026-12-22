@@ -145,6 +145,7 @@ Installer 可以從 `~/.p10k.zsh` 匯入選定的風格、色彩與時鐘設定�
 | `model` | 是 | 目前使用的 Claude model |
 | `relay` | 否 | 這個 session 經由 [model-relay](https://github.com/cablate/model-relay) 實際使用的模型：`↪ claude`、`/provider` 固定或 failover 選中的模型（`↪ glm-5.3`、`· failover`）、Claude 額度用完又沒有備援時的 `↪ claude · limit`、`↪ offline`，或轉發站停止時的 `↪ claude · direct`。讀取 model-relay 為每個 session 寫的狀態檔（`model-relay-status/<session_id>`，需要會寫狀態檔的 model-relay 版本）；沒有時隱藏。僅 Bash renderer；不增加 fork |
 | `effort` | 否 | 推理強度：`low`、`med`、`high`、`xhigh` 或 `max` |
+| `vim` | 否 | 由 `.vim.mode` 讀取目前 Vim 編輯模式（`N` / `I` / `V`，設 `VL_VIM_STYLE=full` 顯示 `NORMAL` / `INSERT` / `VISUAL`），未啟用 Vim 模式時隱藏。底色預設沿用 `VL_BG_DIR` / `VL_BG_GIT_OK` / `VL_BG_COST`（部分主題另有設定；可用 `VL_BG_VIM_NORMAL` / `VL_BG_VIM_INSERT` / `VL_BG_VIM_VISUAL` 自訂） |
 | `subagents` | 否 | 目前正在執行的 subagent 數量（`⇉ 2`），沒有時隱藏。資料來自 agy 的 payload，在 pi 則來自 [pi-subagents](#picoding-agent)；Claude Code 不提供這份清單，所以在 Claude Code 裡不會顯示（請用 [Subagent 面板](#subagent-面板)） |
 | `ctx` | 是 | context 用量條與輸入、輸出、快取 token 數 |
 | `cache` | 否 | prompt cache 命中率，以及快取失效的倒數；失效後顯示 `cold` |

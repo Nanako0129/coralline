@@ -177,6 +177,10 @@ $Defaults = [ordered]@{
     VL_BG_TOKS = ''
     VL_BG_TTFT = ''
     VL_BG_SUBAGENTS = ''
+    VL_VIM_STYLE = 'short'
+    VL_BG_VIM_NORMAL = ''
+    VL_BG_VIM_INSERT = ''
+    VL_BG_VIM_VISUAL = ''
     VL_BG_BAR = ''
     VL_NODE_GLYPH = (Glyph 0xE718)
     VL_PY_GLYPH = (Glyph 0xE73C)
@@ -748,7 +752,8 @@ if ([int]$Cfg.VL_HOT_PCT -lt [int]$Cfg.VL_WARN_PCT) {
 # Config never supplies terminal controls. The renderer is the sole ANSI source.
 # This runs after the integer knobs above are validated, so a value such as
 # $'9\r' is refused as Bash's knob_bounded refuses it, instead of being
-# stripped to 9 first.
+# stripped to 9 first. The vim style is settled here for the same reason.
+if (-not [string]::Equals([string]$Cfg.VL_VIM_STYLE, 'full', [System.StringComparison]::Ordinal)) { $Cfg.VL_VIM_STYLE = 'short' }
 foreach ($key in @($Cfg.Keys)) { $Cfg[$key] = Remove-ControlChars ([string]$Cfg[$key]) }
 foreach ($key in @($Cfg.Keys | Where-Object { $_ -like 'VL_BG_*' -or $_ -like 'VL_FG_*' })) {
     if (-not (Test-Color $Cfg[$key])) { $Cfg[$key] = $Defaults[$key] }
@@ -2840,6 +2845,12 @@ if ($twNode -is [int] -or $twNode -is [long] -or $twNode -is [double] -or $twNod
 } elseif ($twNode -is [string]) {
     $termWidth = Remove-ControlChars $twNode
 }
+$vimMode = ''
+$vimObj = Get-ExactMember $J 'vim'
+if ($vimObj -is [pscustomobject]) {
+    $vmNode = Get-ExactMember $vimObj 'mode'
+    if ($vmNode -is [string] -and $vmNode -cmatch '\A[A-Za-z ]+\z') { $vimMode = $vmNode.ToUpperInvariant() }
+}
 $effortNode = Get-JsonPath $J @('effort', 'level')
 if ($null -eq $effortNode -or ($effortNode -is [bool] -and -not $effortNode)) {   # jq //: agy puts effort on the model
     $effortNode = Get-JsonPath $J @('model', 'effort')
@@ -3678,6 +3689,31 @@ function Add-EffortSegment {
     Push-Segment $Cfg.VL_BG_EFFORT "${fg} $($G.Psi) $label "
 }
 
+function Add-VimSegment {
+    if ([string]::IsNullOrEmpty($vimMode)) { return }
+    $bg = ''; $label = ''
+    $isFull = [string]::Equals($Cfg.VL_VIM_STYLE, 'full', [System.StringComparison]::Ordinal)
+    if ([string]::Equals($vimMode, 'NORMAL', [System.StringComparison]::Ordinal)) {
+        $bg = $Cfg.VL_BG_VIM_NORMAL
+        if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_DIR }
+        if ($isFull) { $label = 'NORMAL' } else { $label = 'N' }
+    } elseif ([string]::Equals($vimMode, 'INSERT', [System.StringComparison]::Ordinal)) {
+        $bg = $Cfg.VL_BG_VIM_INSERT
+        if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_GIT_OK }
+        if ($isFull) { $label = 'INSERT' } else { $label = 'I' }
+    } elseif ([string]::Equals($vimMode, 'VISUAL', [System.StringComparison]::Ordinal) -or
+              [string]::Equals($vimMode, 'VISUAL LINE', [System.StringComparison]::Ordinal) -or
+              [string]::Equals($vimMode, 'VISUAL BLOCK', [System.StringComparison]::Ordinal)) {
+        $bg = $Cfg.VL_BG_VIM_VISUAL
+        if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_COST }
+        if ($isFull) { $label = 'VISUAL' } else { $label = 'V' }
+    } else {
+        return
+    }
+    $fg = Get-Fg $Cfg.VL_FG_TEXT
+    Push-Segment $bg "${fg} $label "
+}
+
 function Add-CtxSegment {
     $pct = 0
     $known = Get-PctValue $ctxPct ([ref]$pct)
@@ -4005,6 +4041,7 @@ $SegmentBuilders = [ordered]@{
     style = { Add-StyleSegment }
     toks = { Add-ToksSegment }
     ttft = { Add-TtftSegment }
+    vim = { Add-VimSegment }
 }
 $SupportedSegmentNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($name in $SegmentBuilders.Keys) { [void]$SupportedSegmentNames.Add([string]$name) }
