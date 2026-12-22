@@ -294,7 +294,8 @@ Ask concise questions. If the user says "you decide", choose the defaults.
    decides, tell them that Claude Code has deprecated `subagentStatusLine` and says it will
    stop working in a future release. Versions 2.1.323 to 2.1.325 ignore the setting and show
    the default rows; the later versions tested (2.1.326 to 2.1.354) draw the themed rows and
-   show a warning while the setting is present. Turning the rows off removes the warning. Claude Code v2.1.211
+   show a warning while the setting is present. Those tests used macOS arm64 builds only;
+   Linux and Windows builds were not tested. Turning the rows off removes the warning. Claude Code v2.1.211
    omits the native `agentType` role from this payload, so coralline recovers it from the
    local task metadata sidecar with Bash builtins and displays it beside the task label;
    explicit `name` values are retained too, and a missing sidecar still shows the payload
