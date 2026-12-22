@@ -3708,12 +3708,15 @@ fi
     $vimShortConfig = New-Config 'vim-short' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off')
     $vimFullConfig = New-Config 'vim-full' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off', 'VL_VIM_STYLE=full')
     $vimUpperFullConfig = New-Config 'vim-upper-full' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off', 'VL_VIM_STYLE=FULL')
+    $vimEscapedConfig = New-Config 'vim-escaped-full' @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model vim')), 'VL_CLOCK=off', 'VL_VIM_STYLE=$''full\n''')
+    $vimAbsentConfig = New-Config 'vim-absent' @('VL_SEGMENTS=model', 'VL_CLOCK=off')
     foreach ($vc in @(
         [pscustomobject]@{ Name='normal short'; Mode='"NORMAL"'; Config=$vimShortConfig; Want=' N ' },
         [pscustomobject]@{ Name='insert short'; Mode='"insert"'; Config=$vimShortConfig; Want=' I ' },
         [pscustomobject]@{ Name='visual line short'; Mode='"VISUAL LINE"'; Config=$vimShortConfig; Want=' V ' },
         [pscustomobject]@{ Name='visual block full'; Mode='"VISUAL BLOCK"'; Config=$vimFullConfig; Want=' VISUAL ' },
         [pscustomobject]@{ Name='upper FULL falls back to short'; Mode='"NORMAL"'; Config=$vimUpperFullConfig; Want=' N ' },
+        [pscustomobject]@{ Name='full with an escaped newline falls back to short'; Mode='"NORMAL"'; Config=$vimEscapedConfig; Want=' N ' },
         [pscustomobject]@{ Name='unsupported visual suffix hidden'; Mode='"VISUAL UNKNOWN"'; Config=$vimShortConfig; Want='' },
         [pscustomobject]@{ Name='unknown hidden'; Mode='"REPLACE"'; Config=$vimShortConfig; Want='' },
         [pscustomobject]@{ Name='control char hidden'; Mode='"NOR\nMAL"'; Config=$vimShortConfig; Want='' },
@@ -3724,7 +3727,7 @@ fi
         $vPs = Invoke-Statusline $vJson $vc.Config @{} '' 8000
         $vBash = Invoke-BashStatusline $vJson $vc.Config @{}
         if ($vc.Want) { Check ('vim ' + $vc.Name) ((Plain $vPs.Stdout).Contains($vc.Want)) }
-        else { Check ('vim ' + $vc.Name) ((Plain $vPs.Stdout) -cmatch 'Opus[^A-Za-z]*\z') }  # no label after the model
+        else { Check-Exact ('vim ' + $vc.Name) $vPs (Invoke-Statusline $vJson $vimAbsentConfig @{} '' 8000) }
         Check-Exact ('vim ' + $vc.Name + ' parity') $vPs $vBash
     }
     foreach ($costCase in @(

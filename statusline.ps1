@@ -752,7 +752,8 @@ if ([int]$Cfg.VL_HOT_PCT -lt [int]$Cfg.VL_WARN_PCT) {
 # Config never supplies terminal controls. The renderer is the sole ANSI source.
 # This runs after the integer knobs above are validated, so a value such as
 # $'9\r' is refused as Bash's knob_bounded refuses it, instead of being
-# stripped to 9 first.
+# stripped to 9 first. The vim style is settled here for the same reason.
+if (-not [string]::Equals([string]$Cfg.VL_VIM_STYLE, 'full', [System.StringComparison]::Ordinal)) { $Cfg.VL_VIM_STYLE = 'short' }
 foreach ($key in @($Cfg.Keys)) { $Cfg[$key] = Remove-ControlChars ([string]$Cfg[$key]) }
 foreach ($key in @($Cfg.Keys | Where-Object { $_ -like 'VL_BG_*' -or $_ -like 'VL_FG_*' })) {
     if (-not (Test-Color $Cfg[$key])) { $Cfg[$key] = $Defaults[$key] }
