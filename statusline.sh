@@ -1555,8 +1555,83 @@ model_short() {
 # by every git call here.
 export GIT_OPTIONAL_LOCKS=0
 GIT_BRANCH="" GIT_MARKS="" GIT_AB="" GIT_DIRTY=0 GIT_ROOT=""
+_GIT=git _GC=""
+# Apple's /usr/bin/git is an xcrun shim: it looks up the selected developer
+# directory, then runs the real git, which costs about 3.6 ms on every call. When
+# the git on PATH is that shim, follow the same selection with path tests alone.
+# Resolved on every render, so `xcode-select -s` takes effect at once; anything
+# unexpected keeps the shim.
+git_bin() {  # -> _GIT
+  local d rest="$PATH:"
+  _GIT=git
+  case "${OSTYPE:-}" in (darwin*) ;; (*) return 0 ;; esac
+  [ -z "${TOOLCHAINS:-}" ] || return 0
+  while [ -n "$rest" ]; do                   # as bash looks it up: an empty entry is .
+    d="${rest%%:*}"; rest="${rest#*:}"
+    [ -f "${d:-.}/git" ] && [ -x "${d:-.}/git" ] && break
+  done
+  [ "$d" = /usr/bin ] || return 0
+  if   [ -n "${DEVELOPER_DIR:-}" ];      then d="$DEVELOPER_DIR"
+  elif [ -L /var/select/developer_dir ]; then d=/var/select/developer_dir  # seen on macOS 27
+  elif [ -L /var/db/xcode_select_link ]; then d=/var/db/xcode_select_link  # older releases
+  elif [ -d /Applications/Xcode.app/Contents/Developer ]; then d=/Applications/Xcode.app/Contents/Developer
+  else d=/Library/Developer/CommandLineTools; fi
+  [ -f "$d/usr/bin/git" ] && [ -x "$d/usr/bin/git" ] && _GIT="$d/usr/bin/git"
+  return 0
+}
+# The .git directory shared by every worktree of the repository that holds $1,
+# from the files git itself reads, so seg_project and seg_stash need no git call.
+# Covers a plain repository and a linked worktree. Every other shape (symlinked
+# path, bare repository, submodule, relative gitdir, reftable, GIT_* overrides, a
+# Windows drive path) returns 1 with _GC empty, and the caller asks git instead.
+git_common() {  # $1=absolute dir -> _GC
+  local d="${1%/}" p l gc=""
+  _GC=""
+  [ -z "${GIT_DIR:-}${GIT_COMMON_DIR:-}${GIT_WORK_TREE:-}${GIT_CEILING_DIRECTORIES:-}${GIT_OBJECT_DIRECTORY:-}" ] || return 1
+  case "$d/" in (*//*|*/./*|*/../*) return 1 ;; (/*) ;; (*) return 1 ;; esac
+  while [ -n "$d" ]; do
+    [ ! -L "$d" ] || return 1                 # git names the physical path
+    p="$d/.git"
+    if [ -L "$p" ]; then return 1
+    elif [ -d "$p" ]; then
+      [ ! -e "$p/commondir" ] || return 1
+      gc="$p"; break
+    elif [ -f "$p" ]; then
+      { IFS= read -r l < "$p"; } 2>/dev/null || return 1
+      case "$l" in ("gitdir: /"*) p="${l#gitdir: }" ;; (*) return 1 ;; esac
+      # ../.. below is taken from the text, so the path must be a plain one there.
+      case "$p/" in (*//*|*/./*|*/../*) return 1 ;; esac
+      [ ! -L "$p" ] && [ ! -L "${p%/*}" ] || return 1
+      [ -f "$p/commondir" ] || return 1
+      { IFS= read -r l < "$p/commondir"; } 2>/dev/null || return 1
+      [ "$l" = ../.. ] || return 1
+      gc="${p%/*}"; gc="${gc%/*}"; break
+    fi
+    [ ! -f "$d/HEAD" ] || return 1            # maybe a bare repository
+    d="${d%/*}"
+  done
+  [ -n "$gc" ] && [ ! -L "$gc" ] && [ ! -L "${gc%/*}" ] || return 1
+  [ -f "$gc/HEAD" ] && [ -d "$gc/objects" ] && [ -d "$gc/refs" ] && [ ! -e "$gc/reftable" ] || return 1
+  _GC="$gc"
+}
+# Parse `git status --porcelain=v2 --branch` into read_git's locals. The headers
+# come first, then the 1/2/u entries, then "? ". Testing the text as a whole
+# avoids a bash loop turn for every changed or untracked file.
+git_parse() {  # $1=status text -> oid head a b staged unstaged untracked
+  local LC_ALL=C nl=$'\n' t hdr
+  t="$nl$1"
+  hdr="${t%%"$nl"[12u?]" "*}$nl"              # the header block alone
+  case "$hdr" in (*"$nl# branch.oid "*)  oid="${hdr#*"$nl# branch.oid "}";   oid="${oid%%"$nl"*}" ;; esac
+  case "$hdr" in (*"$nl# branch.head "*) head="${hdr#*"$nl# branch.head "}"; head="${head%%"$nl"*}" ;; esac
+  case "$hdr" in (*"$nl# branch.ab "*)
+    a="${hdr#*"$nl# branch.ab "}"; a="${a%%"$nl"*}"; b="${a#* -}"; a="${a%% *}"; a="${a#+}" ;;
+  esac
+  case "$t" in (*"$nl? "*) untracked=1 ;; esac
+  case "$t" in (*"$nl"[12]" "[!.]*) staged=1 ;; esac
+  case "$t" in (*"$nl"[12]" "?[!.]*|*"$nl"u" "*) unstaged=1 ;; esac
+}
 read_git() {
-  local line oid="" head="" a="" b="" staged=0 unstaged=0 untracked=0 hit=0 out="" had_c=0
+  local oid="" head="" a="" b="" staged=0 unstaged=0 untracked=0 hit=0 out="" had_c=0
   local gdir="$CORALLINE_DIR/git" gname gfile="" gstamp gcwd gbr gmarks gab
   [ -n "$cwd" ] || return
   # Optional TTL cache (VL_GIT_CACHE_TTL) of the parsed result: one file per cwd,
@@ -1590,21 +1665,9 @@ read_git() {
   if [ "$hit" = 0 ]; then
     # Only a status that exits 0 is cached: one that printed its headers and then
     # failed would otherwise pin incomplete marks for the whole TTL.
-    out=$(git -C "$cwd" status --porcelain=v2 --branch 2>/dev/null) || gfile=""
-    while IFS= read -r line; do
-      case "$line" in
-        "# branch.oid "*)      oid="${line#\# branch.oid }" ;;
-        "# branch.head "*)     head="${line#\# branch.head }" ;;
-        "# branch.ab "*)       set -- ${line#\# branch.ab }; a="${1#+}"; b="${2#-}" ;;
-        "? "*)                 untracked=1 ;;
-        [12]" "*)              line="${line#? }"
-                               case "${line:0:1}" in [!.]) staged=1 ;; esac
-                               case "${line:1:1}" in [!.]) unstaged=1 ;; esac ;;
-        "u "*)                 unstaged=1 ;;
-      esac
-    done <<GIT
-$out
-GIT
+    # `exec`: git replaces the substitution's subshell instead of forking again.
+    out=$(exec "$_GIT" -C "$cwd" status --porcelain=v2 --branch 2>/dev/null) || gfile=""
+    git_parse "$out"
     [ -z "$oid" ] && return                   # not a repo
     if [ "$head" = "(detached)" ] || [ -z "$head" ]; then
       GIT_BRANCH="${oid:0:7}"
@@ -1647,14 +1710,15 @@ GIT
       fi
     fi
   fi
+  case "$_SEG_SCAN" in (*" project "*|*" stash "*) git_common "$cwd" ;; esac
   # Stable project name (seg_project): basename of the MAIN repo root, which is
   # shared by every linked worktree — so it stays constant whichever worktree
-  # you're in. Resolved only when the project segment is enabled, to keep the
-  # one-git-call default untouched.
+  # you're in. Resolved only when the project segment is enabled; git runs only
+  # for a layout that git_common leaves to it.
   case "$_SEG_SCAN" in *" project "*)
-    local cdir
-    cdir=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-    [ -n "$cdir" ] || cdir=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)
+    local cdir="$_GC"
+    [ -n "$cdir" ] || cdir=$(exec "$_GIT" -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+    [ -n "$cdir" ] || cdir=$(exec "$_GIT" -C "$cwd" rev-parse --show-toplevel 2>/dev/null)
     if [ -n "$cdir" ]; then
       cdir="${cdir%/}" ; cdir="${cdir%/.git}"
       GIT_ROOT="${cdir##*/}"
@@ -2401,8 +2465,13 @@ seg_fable() {  # Fable weekly usage gauge, from model-relay's per-session limits
 
 seg_stash() {  # git stash count
   [ -n "$GIT_BRANCH" ] || return 0
-  local n
-  n=$(git -C "$cwd" rev-list --walk-reflogs --count refs/stash 2>/dev/null) || return 0
+  local n=0 l
+  if [ -n "$_GC" ]; then                      # one reflog line per stash; no file, no stash
+    [ -f "$_GC/logs/refs/stash" ] || return 0
+    { while IFS= read -r l; do n=$(( n + 1 )); done < "$_GC/logs/refs/stash"; } 2>/dev/null
+  else
+    n=$(exec "$_GIT" -C "$cwd" rev-list --walk-reflogs --count refs/stash 2>/dev/null) || return 0
+  fi
   [ "${n:-0}" -gt 0 ] || return 0
   fg "$VL_FG_TEXT"
   push "${VL_BG_STASH:-$VL_BG_GIT_OK}" "${_FG} ⚑ ${n} "
@@ -2926,7 +2995,7 @@ _SEG_DRAWN="$_SEG_ROWS"
 if [ "$VL_LAYOUT" = "auto" ]; then words_of "$VL_HEAD_SEGMENTS $VL_SEGMENTS"; _SEG_DRAWN="$_SW"; fi
 _SEG_SCAN="$_SEG_ROWS"
 if [ "$VL_FLOAT" = "1" ]; then words_of "$VL_FLOAT_SEGMENTS"; _SEG_SCAN="$_SEG_ROWS${_SW# }"; fi
-case "$_SEG_SCAN" in *" git "*|*" stash "*|*" project "*) read_git ;; esac
+case "$_SEG_SCAN" in *" git "*|*" stash "*|*" project "*) git_bin; read_git ;; esac
 relay_kind="" relay="" relay_effort=""
 _NEED_RELAY=0
 case "$_SEG_SCAN" in (*" relay "*) _NEED_RELAY=1 ;; esac
