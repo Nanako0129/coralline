@@ -3724,6 +3724,7 @@ fi
         $vPs = Invoke-Statusline $vJson $vc.Config @{} '' 8000
         $vBash = Invoke-BashStatusline $vJson $vc.Config @{}
         if ($vc.Want) { Check ('vim ' + $vc.Name) ((Plain $vPs.Stdout).Contains($vc.Want)) }
+        else { Check ('vim ' + $vc.Name) ((Plain $vPs.Stdout) -cmatch 'Opus[^A-Za-z]*\z') }  # no label after the model
         Check-Exact ('vim ' + $vc.Name + ' parity') $vPs $vBash
     }
     foreach ($costCase in @(

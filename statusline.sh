@@ -187,7 +187,7 @@ VL_BG_SUBAGENTS=""              # optional; falls back to VL_BG_DURATION when em
 VL_VIM_STYLE="short"            # vim segment label: short (N/I/V) | full (NORMAL/INSERT/VISUAL)
 VL_BG_VIM_NORMAL=""             # optional; falls back to VL_BG_DIR when empty
 VL_BG_VIM_INSERT=""             # optional; falls back to VL_BG_GIT_OK when empty
-VL_BG_VIM_VISUAL=""             # optional; falls back to VL_BG_STYLE when empty
+VL_BG_VIM_VISUAL=""             # optional; falls back to VL_BG_COST when empty (VL_BG_STYLE is also relay's)
 VL_BG_BAR=""                   # classic style only — the uniform bar behind the whole
                                # row ("R,G,B" or a 256 index); empty → p10k's 238.
                                # An explicit VL_LEAN_BG overrides it.
@@ -2270,7 +2270,7 @@ seg_vim() {  # active Vim editor mode (NORMAL/INSERT/VISUAL); hidden when absent
       [ "$VL_VIM_STYLE" = "full" ] && label="INSERT" || label="I"
       ;;
     (VISUAL|'VISUAL LINE'|'VISUAL BLOCK')
-      bg="${VL_BG_VIM_VISUAL:-$VL_BG_STYLE}"
+      bg="${VL_BG_VIM_VISUAL:-$VL_BG_COST}"
       [ "$VL_VIM_STYLE" = "full" ] && label="VISUAL" || label="V"
       ;;
     (*) return 0 ;;

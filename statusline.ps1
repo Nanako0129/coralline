@@ -3704,7 +3704,7 @@ function Add-VimSegment {
               [string]::Equals($vimMode, 'VISUAL LINE', [System.StringComparison]::Ordinal) -or
               [string]::Equals($vimMode, 'VISUAL BLOCK', [System.StringComparison]::Ordinal)) {
         $bg = $Cfg.VL_BG_VIM_VISUAL
-        if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_STYLE }
+        if ([string]::IsNullOrEmpty($bg)) { $bg = $Cfg.VL_BG_COST }
         if ($isFull) { $label = 'VISUAL' } else { $label = 'V' }
     } else {
         return
