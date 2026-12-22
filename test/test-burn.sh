@@ -809,6 +809,10 @@ eq 'a store of unusable rows heals to empty' "$(wc -c < "$BURN_FILE" | tr -d ' '
 BURN_TRIM=5; BURN_SLACK=1000; NOW=1000400; burn_eta_5h 1
 eq 'compaction alone ignores the row cap' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 22
 BURN_TRIM=3000
+(umask 022; LC_ALL=C awk 'BEGIN { for (i = 0; i < 140; i++) printf "%d\t6\t1015900\n", 1000000 + i }' > "$BURN_FILE"
+ chmod 600 "$BURN_FILE"; burn_eta_5h 1)
+eq 'the rewrite happened' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 2
+case "$(ls -l "$BURN_FILE")" in (-rw-------*) ok 'a rewrite keeps a private store private' ;; (*) bad 'a rewrite keeps a private store private' "$(ls -l "$BURN_FILE")" ;; esac
 # Redundant rows collect to a batch before a render pays the rewrite.
 flat() { LC_ALL=C awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "%d\t7\t1015900\n", 1000000 + i }' > "$BURN_FILE"; }
 _CUR_BURN_VALID=0; NOW=1000300

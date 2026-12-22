@@ -1151,7 +1151,9 @@ burn_eta_5h() {  # → _B5_* from canonical TSV; $1=allow trim/heal mutation
     if state_paths_revalidate && state_no_symlink_path "$tmp" && [ "$_SNP" = "$tmp" ] \
        && [ ! -e "$tmp" ] && [ ! -L "$tmp" ]; then write_tmp=1; fi
   fi
-  out=$(LC_ALL=C exec awk -F '\t' -v BINMODE=3 -v now="$NOW" -v win="$CORALLINE_BURN_WINDOW" \
+  # The rewrite replaces the store, so its file must not be more readable than a
+  # store the user has restricted.
+  out=$(umask 077; LC_ALL=C exec awk -F '\t' -v BINMODE=3 -v now="$NOW" -v win="$CORALLINE_BURN_WINDOW" \
     -v trim="$BURN_TRIM" -v slack="$BURN_SLACK" \
     -v maxahead="$RL_MAX_5H" -v mutate="$write_tmp" -v tmp="$tmp" \
     -v curvalid="${_CUR_BURN_VALID:-0}" -v csamp="${_CUR_BURN_SAMP:-0}" \
