@@ -258,7 +258,7 @@ Bash 讀取 `~/.claude/coralline.conf`，原生 renderer 也能讀同一個檔�
 | `VL_WARN_PCT` / `VL_HOT_PCT` | `50` / `75` | 量表變色門檻 |
 | `VL_ASCII` | `0` | 設為 `1` 停用 Nerd Font 字符 |
 | `VL_RUNTIME_PROBE` | `0` | 無 pin 時讓 `node` 與 `python` 偵測 `PATH`；每次 render 會增加 fork |
-| `VL_GIT_CACHE_TTL` | `0` | 每個目錄重用 `git status` 結果的秒數（僅 Bash renderer；`0` = 關閉）；git 標記最多可能落後工作樹這麼久。`stash` 與 `project` 仍會在每次 render 呼叫 git |
+| `VL_GIT_CACHE_TTL` | `0` | 每個目錄重用 `git status` 結果的秒數（僅 Bash renderer；`0` = 關閉）；git 標記最多可能落後工作樹這麼久。`stash` 與 `project` 每次 render 都會重新讀取 |
 | `VL_BG_*` / `VL_FG_*` | 依主題 | 256 色編號或 `"R,G,B"` |
 
 ## 安裝選項
@@ -419,7 +419,7 @@ Remove-Item -LiteralPath (Join-Path $HOME '.claude\coralline.conf') -Force -Erro
 | Windows with Git Bash | Bash renderer |
 | Windows without Git Bash | 原生 Windows PowerShell 5.1 renderer |
 
-Renderer 全程在本機執行：不呼叫網路或 API，也不使用 token。Bash 主列只用一次 `jq` 解析 payload；兩種 renderer 每次 render 最多呼叫一次 `git status --porcelain=v2 --branch`，預設區段不會啟動其他 process；選用的 `project` 與 `stash` 會另外呼叫 git。可重現的量測方法見 [BENCHMARK.zh-TW.md](./BENCHMARK.zh-TW.md)，來源是 [PR #65](https://github.com/Nanako0129/coralline/pull/65)。
+Renderer 全程在本機執行：不呼叫網路或 API，也不使用 token。Bash 主列只用一次 `jq` 解析 payload；兩種 renderer 每次 render 最多呼叫一次 `git status --porcelain=v2 --branch`，預設區段不會啟動其他 process；選用的 `project` 與 `stash` 在 Bash 主列直接讀取 git 自己的檔案，只有這些檔案無法判定的情況（submodule、經過符號連結的路徑、reftable repository）才會另外呼叫 git；原生 renderer 則仍會為它們各自呼叫 git。可重現的量測方法見 [BENCHMARK.zh-TW.md](./BENCHMARK.zh-TW.md)，來源是 [PR #65](https://github.com/Nanako0129/coralline/pull/65)。
 
 ## 支持、致謝與授權
 

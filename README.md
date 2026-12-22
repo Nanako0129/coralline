@@ -258,7 +258,7 @@ Bash reads `~/.claude/coralline.conf`; the native renderer can read the same fil
 | `VL_WARN_PCT` / `VL_HOT_PCT` | `50` / `75` | gauge color thresholds |
 | `VL_ASCII` | `0` | disable Nerd Font glyphs when `1` |
 | `VL_RUNTIME_PROBE` | `0` | let `node` and `python` probe `PATH` when no pin exists; adds forks per render |
-| `VL_GIT_CACHE_TTL` | `0` | seconds to reuse `git status` per directory (Bash renderer only; `0` = off); git marks may lag the working tree by up to this long. `stash` and `project` still call git on every render |
+| `VL_GIT_CACHE_TTL` | `0` | seconds to reuse `git status` per directory (Bash renderer only; `0` = off); git marks may lag the working tree by up to this long. `stash` and `project` are read fresh on every render |
 | `VL_BG_*` / `VL_FG_*` | theme | 256-color index or `"R,G,B"` |
 
 ## Install options
@@ -419,7 +419,7 @@ Remove-Item -LiteralPath (Join-Path $HOME '.claude\coralline.conf') -Force -Erro
 | Windows with Git Bash | Bash renderer |
 | Windows without Git Bash | native Windows PowerShell 5.1 renderer |
 
-The renderer is local: no network or API calls and zero token use. The Bash main bar parses its payload with one `jq` call; both renderers use at most one `git status --porcelain=v2 --branch` call per render, and the default segments start no other process; the opt-in `project` and `stash` run git calls of their own. Reproducible measurement guidance is in [BENCHMARK.md](./BENCHMARK.md), introduced in [PR #65](https://github.com/Nanako0129/coralline/pull/65).
+The renderer is local: no network or API calls and zero token use. The Bash main bar parses its payload with one `jq` call; both renderers use at most one `git status --porcelain=v2 --branch` call per render, and the default segments start no other process; in the Bash bar the opt-in `project` and `stash` read git's own files and call git only for layouts those files do not settle (a submodule, a path through a symlink, a reftable repository), while the native renderer runs git calls of their own for them. Reproducible measurement guidance is in [BENCHMARK.md](./BENCHMARK.md), introduced in [PR #65](https://github.com/Nanako0129/coralline/pull/65).
 
 ## Support, acknowledgements, and license
 
