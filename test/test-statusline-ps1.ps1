@@ -3672,6 +3672,28 @@ fi
     $dhLitConfig = New-Config 'display-home-tilde-user' @('VL_SEGMENTS=model', 'VL_CLOCK=off', 'VL_BG_MODEL=55', "VL_DISPLAY_HOME='~alice'")
     $dhLitPs = Invoke-Statusline '{"model":{"display_name":"Opus"}}' $dhLitConfig @{} '' 8000
     Check 'VL_DISPLAY_HOME ~alice keeps rest of config valid' ($dhLitPs.Stdout.Contains('48;5;55m'))
+    # An unquoted ~user or ~+ path is skipped: the default store takes the sample,
+    # nothing lands in the current directory, and the rest of the config applies.
+    foreach ($otSpec in @(
+        [pscustomobject]@{ Name='user'; Prefix='~coralline-nobody' },
+        [pscustomobject]@{ Name='pwd'; Prefix='~+' }
+    )) {
+        $otRoot = Join-Path $TempRoot ('other-tilde-' + $otSpec.Name)
+        [void][IO.Directory]::CreateDirectory($otRoot)
+        $otBurn = Join-Path $otRoot 'default-burn.tsv'
+        $otStray = Join-Path $Repo $otSpec.Prefix
+        $otEnv = $stateEnvWrite.Clone()
+        $otEnv.CLAUDE_CONFIG_DIR = Forward-Path $otRoot
+        $otEnv.CORALLINE_BURN_FILE = Forward-Path $otBurn
+        $otConfig = New-Config ('other-tilde-' + $otSpec.Name) @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model burn')), 'VL_CLOCK=off', 'VL_BG_MODEL=55',
+            ('BURN_FILE=' + $otSpec.Prefix + '/burn.tsv'), 'VL_FLOAT=1', 'VL_FLOAT_SEGMENTS=model', ('VL_FLOAT_FILE=' + $otSpec.Prefix + '/float.txt'))
+        $otRun = Invoke-Statusline (Json $statePayload) $otConfig $otEnv '' 10000
+        Check-Run ('unquoted ' + $otSpec.Prefix + ' path run') $otRun
+        Check ('unquoted ' + $otSpec.Prefix + ' BURN_FILE falls back to the default store') ([IO.File]::Exists($otBurn))
+        Check ('unquoted ' + $otSpec.Prefix + ' path creates nothing in the current directory') (-not [IO.Directory]::Exists($otStray))
+        Check ('unquoted ' + $otSpec.Prefix + ' path keeps the rest of the config') ($otRun.Stdout.Contains('48;5;55m'))
+        if ([IO.Directory]::Exists($otStray)) { Remove-Item -LiteralPath $otStray -Recurse -Force -ErrorAction SilentlyContinue }
+    }
     foreach ($costCase in @(
         [pscustomobject]@{ Name='total_usd number'; Cost='{"total_usd":0.4217,"subagent_usd":0.1,"estimated":true}'; Want='$0.42' },
         [pscustomobject]@{ Name='total_usd string'; Cost='{"total_usd":"0.5"}'; Want='$0.50' },

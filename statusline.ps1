@@ -423,13 +423,19 @@ function Decode-ShellWord([string]$Text, [bool]$PathContext) {
     if ($i -lt $Text.Length -and $Text[$i] -ne '#') { return [pscustomobject]@{ Success = $false; Value = '' } }
 
     try { $value = $StrictUtf8.GetString($bytes.ToArray()) } catch { return [pscustomobject]@{ Success = $false; Value = '' } }
+    $otherTilde = $false
     if ($PathContext -and $Text[0] -eq '~') {
+        # An unquoted ~name, ~+ or ~- is a path only Bash can resolve (another user's
+        # home, $PWD, $OLDPWD). Report it apart from a syntax error, so the caller can
+        # skip this one path and keep the rest of the file. A quote, escape or $ in
+        # the prefix stops the expansion in Bash too: those words stay literal.
+        $otherTilde = $Text.Substring(0, $wordEnd) -cmatch '\A~[^/"''\\$]+(/|\z)'
         if ($wordEnd -eq 1) { $value = $HomeDir }
         elseif ($wordEnd -gt 1 -and $Text[1] -eq '/') {
             $value = $HomeDir.TrimEnd('\', '/') + $value.Substring(1)
         }
     }
-    return [pscustomobject]@{ Success = $true; Value = $value }
+    return [pscustomobject]@{ Success = $true; Value = $value; OtherTilde = $otherTilde }
 }
 
 function Test-DosDeviceComponent([string]$Component) {
@@ -597,7 +603,7 @@ function Import-ConfigFile(
             $wordText = ''
             if ($statement.Length -gt 1) { $wordText = $statement.Substring(1).TrimStart(' ', "`t") }
             $decoded = Decode-ShellWord $wordText $true
-            if (-not $decoded.Success) { continue }
+            if (-not $decoded.Success -or $decoded.OtherTilde) { continue }
             $includePath = ConvertTo-LocalFullPath $decoded.Value ([System.IO.Path]::GetDirectoryName($Path))
             if ([string]::IsNullOrEmpty($includePath)) { continue }
             if (-not [System.IO.Path]::GetExtension($includePath).Equals('.conf', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -620,6 +626,8 @@ function Import-ConfigFile(
             $pathContext = $PathConfigKeys.Contains($name) -or $name -ieq 'VL_FLOAT_FILE'
             $decoded = Decode-ShellWord $raw $pathContext
             if (-not $decoded.Success) { $valid = $false; break }
+            # Kept as a literal, ~alice/burn.tsv would resolve under the current directory.
+            if ($decoded.OtherTilde) { continue }
             if ($pathContext -and $decoded.Value -match '[\x00-\x1f\u007f-\u009f]') { $valid = $false; break }
             if ($name -ieq 'VL_FLOAT_FILE') {
                 if ($Depth -eq 0 -and $name -ceq 'VL_FLOAT_FILE') {
