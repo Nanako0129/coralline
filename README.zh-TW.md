@@ -185,6 +185,8 @@ bash ~/.claude/coralline/configure.sh --subagent-rows=on
 bash ~/.claude/coralline/configure.sh --subagent-rows=off
 ```
 
+Claude Code 已將這些列所依賴的 `subagentStatusLine` 設定標為棄用，並表示未來的版本會停止支援。目前仍可使用：以 macOS 版本實測，2.1.326 到 2.1.354 之間測過的每一版都會畫出這些列，同時在畫面上顯示棄用警告；2.1.323 到 2.1.325 則會忽略這個設定，顯示預設樣式。不想看到警告的話，用 `--subagent-rows=off` 停用（原生 installer 用 `-SubagentRows off`）。
+
 Bash install-only 與一般更新不會自行新增或刪除 `subagentStatusLine`；只有 wizard 選擇或上方明確指令才會改動，而且不會動到其他工具的設定。Bash 的更新也會原樣保留已經指向這份安裝的 `statusLine`（`refreshInterval`、`padding`、包過的指令）；`install.ps1` 仍然每次都重寫它。wizard 覆寫 `coralline.conf` 時，原本的檔案會留在旁邊，檔名是 `coralline.conf.bak.<timestamp>`。原生 installer 預設使用 `-SubagentRows preserve`，只有明確指定 `on` 或 `off` 才改設定。
 
 | `VL_SUB_SEGMENTS` 值 | 顯示內容 |

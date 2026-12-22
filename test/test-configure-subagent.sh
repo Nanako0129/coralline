@@ -323,4 +323,20 @@ PREV=$(verify_subagent_render)
 case "$PREV" in (*"⧖"*) ok "preview shows the elapsed segment" ;; (*) bad "preview shows the elapsed segment" ;; esac
 case "$PREV" in (*"Haiku 4.5"*"▰"*) ok "preview shows model + gauge" ;; (*) bad "preview shows model + gauge" ;; esac
 
+# (6) the wizard question says the setting is deprecated before asking, and "n"
+# on an enabled entry removes it (which is what stops Claude Code's warning)
+eval "$(sed -n '/^yes_no() {/,/^}/p' "$CONF")"
+eval "$(sed -n '/^offer_subagent_rows() {/,/^}/p' "$CONF")"
+printf '{"subagentStatusLine":{"type":"command","command":"bash /tmp/statusline.sh --subagent"}}\n' > "$SETTINGS_FILE"
+OFFER=$(printf 'n\n' | offer_subagent_rows 2>&1)
+case "$OFFER" in (*deprecated*"[Y/n]"*) ok "wizard names the deprecation before asking" ;; (*) bad "wizard names the deprecation before asking" ;; esac
+jq -e 'has("subagentStatusLine") | not' "$SETTINGS_FILE" >/dev/null 2>&1 && ok "answering n removes the rows" || bad "answering n removes the rows"
+printf '{"subagentStatusLine":{},"keep":1}\n' > "$SETTINGS_FILE"
+printf '\n' | offer_subagent_rows >/dev/null 2>&1
+jq -e '. == {"keep":1}' "$SETTINGS_FILE" >/dev/null 2>&1 && ok "the default n removes a broken entry" || bad "the default n removes a broken entry"
+printf '{"keep":1}\n' > "$SETTINGS_FILE"
+cp "$SETTINGS_FILE" "$TMPD/no-entry.json"
+printf 'n\n' | offer_subagent_rows >/dev/null 2>&1
+cmp -s "$SETTINGS_FILE" "$TMPD/no-entry.json" && ok "answering n with no entry leaves settings alone" || bad "answering n with no entry leaves settings alone"
+
 exit "$fail"

@@ -62,7 +62,8 @@ stay native. Switching back to native never deletes `statusline.sh`, and a
 or a Bash command for this install naming a different `bash.exe`, moves
 to the selected runtime even under `preserve`.
 It never creates or edits `$HOME\.claude\coralline.conf`. Ask whether the user
-wants native themed subagent rows: pass `-SubagentRows on` only after yes,
+wants native themed subagent rows, after giving them the `subagentStatusLine`
+deprecation notice from interview step 6 below: pass `-SubagentRows on` only after yes,
 `-SubagentRows off` only for an explicit disable request, and otherwise keep the
 default `preserve` so an existing `subagentStatusLine` remains byte-for-byte
 untouched. The installer retains timestamped sibling backups when existing
@@ -289,7 +290,12 @@ Ask concise questions. If the user says "you decide", choose the defaults.
    `-SubagentRows on` or `-SubagentRows off`; `preserve` remains the ordinary default.
    Explain that model comes from Claude Code's per-task payload, missing
    fields degrade their own segments (`tokenCount` still shows without a context window),
-   and redraws are panel-event-driven rather than a one-second poll. Claude Code v2.1.211
+   and redraws are panel-event-driven rather than a one-second poll. Before the user
+   decides, tell them that Claude Code has deprecated `subagentStatusLine` and says it will
+   stop working in a future release. Versions 2.1.323 to 2.1.325 ignore the setting and show
+   the default rows; the later versions tested (2.1.326 to 2.1.354) draw the themed rows and
+   show a warning while the setting is present. Those tests used macOS arm64 builds only;
+   Linux and Windows builds were not tested. Turning the rows off removes the warning. Claude Code v2.1.211
    omits the native `agentType` role from this payload, so coralline recovers it from the
    local task metadata sidecar with Bash builtins and displays it beside the task label;
    explicit `name` values are retained too, and a missing sidecar still shows the payload
