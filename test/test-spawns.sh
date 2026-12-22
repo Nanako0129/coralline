@@ -28,6 +28,7 @@ for t in jq git date awk sed tr cat rm mv mkdir; do
   printf '#!/bin/bash\necho %s >> "%s/started"\nexec "%s" "$@"\n' "$t" "$TMP" "$(command -v "$t")" > "$TMP/shim/$t"
   chmod +x "$TMP/shim/$t"
 done
+unset ${!GIT_@}                             # e.g. a GIT_DIR of the caller
 git -C "$TMP/repo" init -q
 render() {  # $1=payload $2...=script arguments
   local payload="$1"; shift
