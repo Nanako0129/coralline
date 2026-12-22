@@ -331,5 +331,11 @@ printf '{"subagentStatusLine":{"type":"command","command":"bash /tmp/statusline.
 OFFER=$(printf 'n\n' | offer_subagent_rows 2>&1)
 case "$OFFER" in (*deprecated*"[Y/n]"*) ok "wizard names the deprecation before asking" ;; (*) bad "wizard names the deprecation before asking" ;; esac
 jq -e 'has("subagentStatusLine") | not' "$SETTINGS_FILE" >/dev/null 2>&1 && ok "answering n removes the rows" || bad "answering n removes the rows"
+printf '{"subagentStatusLine":{},"keep":1}\n' > "$SETTINGS_FILE"
+printf '\n' | offer_subagent_rows >/dev/null 2>&1
+jq -e '. == {"keep":1}' "$SETTINGS_FILE" >/dev/null 2>&1 && ok "the default n removes a broken entry" || bad "the default n removes a broken entry"
+printf '{"keep":1}\n' > "$SETTINGS_FILE"
+printf 'n\n' | offer_subagent_rows >/dev/null 2>&1
+[ "$(cat "$SETTINGS_FILE")" = '{"keep":1}' ] && ok "answering n with no entry leaves settings alone" || bad "answering n with no entry leaves settings alone"
 
 exit "$fail"
