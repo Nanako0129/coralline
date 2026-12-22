@@ -296,10 +296,11 @@ coralline also renders inside [agy](https://antigravity.google/), whose custom s
 
 On Windows, copy the `statusLine.command` the installer wrote into Claude Code's `settings.json`. Both renderers recognize agy (`"product": "antigravity"`) and adapt:
 
-- `limit5h`, `limit7d`, and `burn` read agy's own quota: the Gemini 5h and weekly windows while a Gemini model is selected, the third-party ones for Claude and GPT models. A window agy has not opened stays hidden, unless `VL_LIMIT_SYNC=1` borrows one another agy session recorded, as it does for Claude Code sessions with no reading of their own.
-- agy keeps its limit and burn stores apart from Claude Code's, one set per quota (`limit-5h-agy-gemini.d`, `burn-5h-agy-gemini.tsv`, and their `-agy-3p` twins), so with `VL_LIMIT_SYNC=1` agy sessions sync among themselves while Claude Code's windows never show in agy and agy's never show in Claude Code.
-- `effort` reads the model's effort, and `cost` reads agy's estimated `cost.total_usd`, which agy sends only once it has a cost to report (hidden until then, even with `VL_COST_ALWAYS_SHOW=1`). `cache`, `toks`, and `ttft` stay hidden: agy sends no prompt-cache data, and its transcript is not Claude Code's format.
-- `subagents` counts the subagents agy is running (agy draws their rows itself, so the Claude Code subagent panel has no agy counterpart).
+- `limit5h`, `limit7d`, and `burn` read agy's own quota: Gemini and Orchestrator models use the Gemini 5h and weekly windows (or a model's own dedicated buckets, such as `gemini-argon-*`, when present), and third-party models use the `3p` windows. A window agy has not opened stays hidden, unless `VL_LIMIT_SYNC=1` borrows one another agy session recorded, as it does for Claude Code sessions with no reading of their own.
+- agy keeps its limit and burn stores apart from Claude Code's, one set per quota (`limit-5h-agy-gemini.d`, `burn-5h-agy-gemini.tsv`, their `-agy-3p` twins, and per-model namespaces such as `-agy-gemini-argon`), so with `VL_LIMIT_SYNC=1` agy sessions sync among themselves while Claude Code's windows never show in agy and agy's never show in Claude Code.
+- `effort` reads the model's effort (set `VL_MODEL_STRIP_EFFORT=1` if you want the trailing ` (High)` stripped from `model` while keeping non-tier names like `Orchestrator (Neon)`), and `cost` reads agy's estimated `cost.total_usd`, which agy sends only once it has a cost to report (hidden until then, even with `VL_COST_ALWAYS_SHOW=1`). `cache`, `toks`, and `ttft` stay hidden: agy sends no prompt-cache data, and its transcript is not Claude Code's format.
+- `subagents` counts the subagents agy is running and marks any waiting for tool approval (`⇉ 2 (1!)` or `⇉ 1!`; agy draws their rows itself, so the Claude Code subagent panel has no agy counterpart).
+- `VL_LAYOUT=auto` uses agy's JSON `terminal_width` when `COLUMNS` is unset, before falling back to TTY width detection.
 - agy redraws the status line when its state changes, not on a timer, so `clock` and the countdowns hold still while a session sits idle.
 
 ### pi (coding agent)

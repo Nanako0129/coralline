@@ -57,7 +57,28 @@ check "Gemini model reads the gemini buckets as used %" "5h 33% 7d 25%" "$(agy '
 check "Orchestrator counts as Gemini"                   "5h 33% 7d 25%" "$(agy 'Orchestrator (Neon)' "$G" | render | pills)"
 check "Claude model reads the 3p buckets"               "5h 33% 7d 25%" "$(agy 'Claude Opus 5.5 (High)' "$P" | render | pills)"
 check "GPT model reads the 3p buckets"                  "5h 33% 7d 25%" "$(agy 'GPT-OSS 120B (Medium)' "$P" | render | pills)"
+check "other third-party family reads 3p buckets"       "5h 33% 7d 25%" "$(agy 'DeepSeek R1' "$P" | render | pills)"
+check "internal id with Gemini display_name uses gemini" "5h 33% 7d 25%" "$(printf '{"product":"antigravity","model":{"id":"MODEL_123","display_name":"Gemini 4 Neon (High)"},"quota":%s}' "$G" | render | pills)"
+check "empty model hides quota"                         ""              "$(printf '{"product":"antigravity","model":{},"quota":%s}' "$G" | render | pills)"
 check "bucket without a live window is hidden"          ""              "$(agy 'Claude Opus 5.5 (High)' "$G" | render | pills)"
+
+# Per-model dedicated buckets (e.g. gemini-argon-wtu-weekly on Pro): Argon uses
+# only its own buckets (not shared gemini-5h), with whole-word matching so short
+# tokens like "go" never match "argon", and gets its own store namespace.
+LIVE_ARGON="{\"remaining_fraction\":0.4,\"reset_time\":\"$R7\",\"reset_in_seconds\":259200}"
+LIVE_ARGON_LOW="{\"remaining_fraction\":0.2,\"reset_time\":\"$R7\",\"reset_in_seconds\":259200}"
+GA="{\"gemini-5h\":$LIVE5,\"gemini-weekly\":$LIVE7,\"gemini-argon-wtu-weekly\":$LIVE_ARGON,\"gemini-go-5h\":$LIVE5}"
+GA2="{\"gemini-5h\":$LIVE5,\"gemini-argon-a-weekly\":$LIVE_ARGON,\"gemini-argon-b-weekly\":$LIVE_ARGON_LOW}"
+check "per-model bucket uses only its own span"         "7d 60%"        "$(agy 'Gemini 4 Argon' "$GA" | render | pills)"
+check "shared model ignores another model's bucket"     "5h 33% 7d 25%" "$(agy 'Gemini 4 Neon (High)' "$GA" | render | pills)"
+check "whole-word match: go does not match argon"       "5h 33%"        "$(agy 'Gemini 4 Go' "$GA" | render | pills)"
+check "multiple matching buckets pick lowest remaining" "7d 80%"        "$(agy 'Gemini 4 Argon' "$GA2" | render | pills)"
+GA_UNSUP="{\"gemini-5h\":$LIVE5,\"gemini-weekly\":$LIVE7,\"gemini-argon-daily\":$LIVE_ARGON}"
+check "unsupported dedicated span keeps shared windows" "5h 33% 7d 25%" "$(agy 'Gemini 4 Argon' "$GA_UNSUP" | render | pills)"
+GA_MIX="{\"gemini-argon-weekly\":$LIVE_ARGON,\"gemini-neon-weekly\":$LIVE_ARGON_LOW}"
+check "two dedicated words stay in chosen namespace"    "7d 60%"        "$(printf '{"product":"antigravity","model":{"id":"gemini-argon","display_name":"Gemini Neon"},"quota":%s}' "$GA_MIX" | render | pills)"
+agy 'Gemini 4 Argon' "$GA" | CLAUDE_CONFIG_DIR="$TMP/cfg-argon" render 1 >/dev/null
+check "per-model bucket gets its own store namespace"   "limit-7d-agy-gemini-argon.d" "$(cd "$TMP/cfg-argon/coralline" && ls -d limit-*agy*)"
 check "effort falls back to model.effort" "ψ high" "$(agy 'Gemini 4 Neon (High)' "$G" | render | grep -o 'ψ high')"
 rl="{\"product\":\"antigravity\",\"model\":{\"display_name\":\"Gemini 4 Neon (High)\"},\"quota\":$G,\"rate_limits\":{\"five_hour\":{\"used_percentage\":50,\"resets_at\":$(( now + 3600 ))}}}"
 check "a payload's own rate_limits wins over quota"     "5h 50%"        "$(printf '%s' "$rl" | render | pills)"
@@ -110,12 +131,16 @@ check "agy ignores a seeded toks state" "" "$(agyt antigravity | grep -o 'tok/s\
 printf 'VL_CLOCK=off\nVL_SEGMENTS="model subagents"\n' > "$TMP/subconf"
 sub() {  # $1=subagents JSON → the segment's text ("" = hidden)
   printf '{"product":"antigravity","model":{"display_name":"Gemini 4 Neon (High)"},"subagents":%s}' "$1" |
-    CORALLINE_NO_SAMPLE=1 CORALLINE_CONFIG="$TMP/subconf" COLUMNS=200 "$BASH" "$SCRIPT" | sed 's/\x1b\[[0-9;]*m//g' | grep -o '⇉ [0-9]*'
+    CORALLINE_NO_SAMPLE=1 CORALLINE_CONFIG="$TMP/subconf" COLUMNS=200 "$BASH" "$SCRIPT" | sed 's/\x1b\[[0-9;]*m//g' | grep -o '⇉ [^ ]*\( ([0-9]*!)\)\?'
 }
 R='{"name":"scout","role":"a","model":"Gemini 4 Hydrogen (High)","status":"running"}'
+W_SUB='{"name":"scout","role":"w","model":"Gemini 4 Hydrogen (High)","status":"waiting"}'
 C='{"name":"scout","role":"b","model":"Gemini 4 Hydrogen (High)","status":"completed"}'
-check "two running subagents"            "⇉ 2" "$(sub "[$R,$R,$C]")"
-check "finished subagents are not shown" ""    "$(sub "[$C,$C]")"
+check "two running subagents"            "⇉ 2"      "$(sub "[$R,$R,$C]")"
+check "running and waiting subagents"    "⇉ 2 (1!)" "$(sub "[$R,$R,$W_SUB,$C]")"
+check "waiting subagent only"            "⇉ 1!"     "$(sub "[$W_SUB,$C]")"
+check "wrong-case waiting counts nothing" ""        "$(sub '[{"status":"Waiting"}]')"
+check "finished subagents are not shown" ""         "$(sub "[$C,$C]")"
 check "empty list hidden"                ""    "$(sub '[]')"
 check "malformed list hidden"            ""    "$(sub '{"status":"running"}')"
 check "upper-case key counts nothing"    ""    "$(sub '[{"STATUS":"running"}]')"
@@ -151,5 +176,39 @@ mkdir -p "$TMP/cwd"
 printf 'VL_CLOCK=off\nVL_SEGMENTS="limit5h burn"\nVL_LIMIT_SYNC=1\nBURN_FILE=""\nRL5H_FILE=""\n' > "$TMP/emptyconf"
 ( cd "$TMP/cwd" && agy 'Gemini 4 Neon (High)' "$G" | CORALLINE_NO_SAMPLE=0 CORALLINE_CONFIG="$TMP/emptyconf" "$BASH" "$SCRIPT" >/dev/null )
 check "empty store path writes nothing in cwd" "" "$(ls -A "$TMP/cwd")"
+
+# terminal_width fallback when COLUMNS is unset (agy runs without a controlling TTY).
+printf 'VL_CLOCK=off\nVL_LAYOUT=auto\nVL_SEGMENTS="dir model effort"\n' > "$TMP/twconf"
+mkdir -p "$TMP/notty"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/notty/stty"
+chmod +x "$TMP/notty/stty"
+tw_lines() {  # $1=terminal_width JSON value $2=COLUMNS override (unset when empty) → line count
+  local payload="{\"product\":\"antigravity\",\"cwd\":\"/Users/alice/projects/coralline\",\"model\":{\"display_name\":\"Gemini 4 Neon (High)\",\"effort\":\"high\"},\"terminal_width\":$1}"
+  if [ -n "${2:-}" ]; then
+    printf '%s' "$payload" | CORALLINE_NO_SAMPLE=1 CORALLINE_CONFIG="$TMP/twconf" COLUMNS="$2" "$BASH" "$SCRIPT" | wc -l | tr -d ' '
+  else
+    printf '%s' "$payload" | env -u COLUMNS PATH="$TMP/notty:$PATH" CORALLINE_NO_SAMPLE=1 CORALLINE_CONFIG="$TMP/twconf" "$BASH" "$SCRIPT" | wc -l | tr -d ' '
+  fi
+}
+check "terminal_width wraps narrow auto layout"        "2" "$(tw_lines 40)"
+check "terminal_width accepts integral float 40.0"     "2" "$(tw_lines 40.0)"
+check "terminal_width accepts scientific integer 4e1"  "2" "$(tw_lines 4e1)"
+check "terminal_width rejects fractional 40.5"         "1" "$(tw_lines 40.5)"
+check "terminal_width keeps wide auto layout single"   "1" "$(tw_lines 200)"
+check "COLUMNS wins over terminal_width"               "1" "$(tw_lines 40 200)"
+check "non-numeric terminal_width stays on one line"   "1" "$(tw_lines '"wide"')"
+
+# VL_MODEL_STRIP_EFFORT: opt-in stripping of trailing reasoning tier, keeping model names intact.
+printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="model"\nVL_MODEL_STRIP_EFFORT=1\n' > "$TMP/stripconf"
+printf 'VL_CLOCK=off\nVL_ASCII=1\nVL_SEGMENTS="model"\n' > "$TMP/keepconf"
+strip_m() {  # $1=display_name $2=conf → model pill text
+  printf '{"product":"antigravity","model":{"display_name":"%s"}}' "$1" |
+    CORALLINE_NO_SAMPLE=1 CORALLINE_CONFIG="${2:-$TMP/stripconf}" COLUMNS=200 "$BASH" "$SCRIPT" |
+    sed 's/\x1b\[[0-9;]*m//g; s/^ *//; s/ *$//'
+}
+check "VL_MODEL_STRIP_EFFORT strips (High)"            "◆ Gemini 4 Neon"       "$(strip_m 'Gemini 4 Neon (High)')"
+check "VL_MODEL_STRIP_EFFORT strips Claude and (High)" "◆ Opus 5.5"            "$(strip_m 'Claude Opus 5.5 (High)')"
+check "VL_MODEL_STRIP_EFFORT keeps non-tier parens"    "◆ Orchestrator (Neon)" "$(strip_m 'Orchestrator (Neon)')"
+check "default keeps (High) untouched"                 "◆ Gemini 4 Neon (High)" "$(strip_m 'Gemini 4 Neon (High)' "$TMP/keepconf")"
 
 exit "$fail"
