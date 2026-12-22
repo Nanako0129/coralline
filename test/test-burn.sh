@@ -802,6 +802,13 @@ eq 'and still read idle' "$_B5_STATE" idle
 burn_eta_5h 1; eq 'idle after the rewrite too' "$_B5_STATE" idle
 printf '1000000\t7\t99999999\n' > "$BURN_FILE"; NOW=1000000; burn_eta_5h 1
 eq 'a store of unusable rows heals to empty' "$(wc -c < "$BURN_FILE" | tr -d ' ')" 0
+# A rewrite for redundant rows alone drops only those, whatever BURN_TRIM says.
+{ printf '1000000\t5\t1015900\n'
+  LC_ALL=C awk 'BEGIN { for (i = 10; i < 140; i++) printf "%d\t6\t1015900\n", 1000000 + i
+                        for (i = 0; i < 20; i++) printf "%d\t%d\t1015900\n", 1000200 + i, 7 + i % 2 }'; } > "$BURN_FILE"
+BURN_TRIM=5; BURN_SLACK=1000; NOW=1000400; burn_eta_5h 1
+eq 'compaction alone ignores the row cap' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 22
+BURN_TRIM=3000
 # Redundant rows collect to a batch before a render pays the rewrite.
 flat() { LC_ALL=C awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "%d\t7\t1015900\n", 1000000 + i }' > "$BURN_FILE"; }
 _CUR_BURN_VALID=0; NOW=1000300

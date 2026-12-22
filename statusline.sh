@@ -1264,8 +1264,8 @@ burn_eta_5h() {  # → _B5_* from canonical TSV; $1=allow trim/heal mutation
       }
       # Rewriting costs a mv, so marked rows collect to a batch first.
       if (mutate && (nd >= 128 || physical > trim + slack || heal)) {
-        kept = 0
-        for (lo = n; lo > 1; lo--) if (!(lo in drop) && ++kept >= trim) break
+        kept = 0; lo = 1                       # the row cap only counts when it is what triggered
+        if (physical > trim + slack || heal) for (lo = n; lo > 1; lo--) if (!(lo in drop) && ++kept >= trim) break
         if (lo < 1) lo = 1                     # every row was unusable: write none
         printf "%s", "" > tmp
         for (i = lo; i <= n; i++) if (!(i in drop)) printf "%.0f\t%s\t%.0f\n", sm[i], canon(pc[i]), rs[i] >> tmp
