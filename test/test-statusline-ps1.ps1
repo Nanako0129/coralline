@@ -538,9 +538,11 @@ function Format-StatePct([int]$Milli) {
     Write-Utf8 $script:FloatScript $floatSource
 
     $script:StateBashScript = Join-Path $TempRoot 'statusline-state-test.sh'
-    $bashClock = 'printf -v NOW ''%(%s)T'' -1 2>/dev/null || NOW=$(date +%s)'
+    # The end of the block that sets NOW.
+    $bashClock = 'NOW="${NOW%%|*}"' + "`n}"
     $bashClockHook = @'
-printf -v NOW '%(%s)T' -1 2>/dev/null || NOW=$(date +%s)
+NOW="${NOW%%|*}"
+}
 case "${CORALLINE_TEST_NOW:-}" in
   (0|[1-9][0-9]*)
     if [ "${#CORALLINE_TEST_NOW}" -le 12 ]; then

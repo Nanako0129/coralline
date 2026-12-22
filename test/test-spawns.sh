@@ -74,5 +74,6 @@ A=$(render "$Q"); B=$(render "${Q//plainname01/antigravity}")
 check "${A//plainname01/antigravity}" "the word in a path changes nothing" "$B"
 G='{"product":"antigravity","cwd":"'"$TMP/plainname01"'","model":{"id":"gemini-x","display_name":"Gemini X"},"quota":{"gemini-5h":{"remaining_fraction":0.6,"reset_time":"2099-01-01T00:00:00Z","reset_in_seconds":900}}}'
 case "$(render "$G")" in (*40%*) echo "ok    an agy payload still gets its limits" ;; (*) echo "FAIL  agy limits missing"; fail=1 ;; esac
+check "$(render "$G")" "a JSON escape in the product name changes nothing" "$(render "${G/antigravity/anti\\u0067ravity}")"
 
 exit "$fail"

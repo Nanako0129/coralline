@@ -2847,10 +2847,11 @@ fi
 # IFS preserves empty fields instead of collapsing consecutive delimiters.
 _JSON_OK=0; _CTX_EMPTY=0; _COST_KIND=invalid; _JSON_FIELDS=""
 # jq compiles its program on every render, and the agy part is a third of that. It
-# joins only for a payload that names antigravity anywhere; the program itself
+# joins only for a payload that names antigravity anywhere, or that has a JSON
+# escape for a letter (\u0061 to \u007a), which could spell it; the program itself
 # still decides from the product field.
 _JQ_AGY='def agy_limits: null; def agy_bucket: "";'
-case "$input" in (*antigravity*) _JQ_AGY='
+case "$input" in (*antigravity*|*\\u00[67]*) _JQ_AGY='
   # agy (Antigravity CLI) sends a Claude-Code-shaped payload tagged product
   # "antigravity", with its limits in a quota map instead of rate_limits: one
   # 5h/weekly pair for Gemini models, optional per-model buckets (e.g.
