@@ -63,6 +63,25 @@ check "custom VL_BG_VIM_NORMAL applies bg 67"  yes "$(has ';5;67m' "$(render_raw
 check "custom VL_BG_VIM_INSERT applies bg 65"  yes "$(has ';5;65m' "$(render_raw '{"model":{"display_name":"Opus"},"vim":{"mode":"INSERT"}}' "$TMP/bg.conf")")"
 check "custom VL_BG_VIM_VISUAL applies bg 96"  yes "$(has ';5;96m' "$(render_raw '{"model":{"display_name":"Opus"},"vim":{"mode":"VISUAL"}}' "$TMP/bg.conf")")"
 
+# In every theme each mode's color differs from the pills vim can sit beside (relay,
+# effort and subagents may be off); equal backgrounds draw two pills as one block.
+DEFS=$(sed -n '/^VL_BG_[A-Z0-9_]*=/p' "$SCRIPT")
+clashes() {  # $1=theme file → "MODE=neighbor " for each shared color
+  (
+    eval "$DEFS"
+    . "$1"
+    for v in "NORMAL:${VL_BG_VIM_NORMAL:-$VL_BG_DIR}" "INSERT:${VL_BG_VIM_INSERT:-$VL_BG_GIT_OK}" "VISUAL:${VL_BG_VIM_VISUAL:-$VL_BG_STYLE}"; do
+      for n in "model:$VL_BG_MODEL" "relay:${VL_BG_RELAY:-$VL_BG_STYLE}" "effort:$VL_BG_EFFORT" \
+               "subagents:${VL_BG_SUBAGENTS:-$VL_BG_DURATION}" "ctx:$VL_BG_CTX"; do
+        [ "${v#*:}" = "${n#*:}" ] && printf '%s=%s ' "${v%%:*}" "${n%%:*}"
+      done
+    done
+  )
+}
+for t in "$HERE"/../themes/*.conf; do
+  check "$(basename "$t" .conf): vim colors differ from adjacent pills" "" "$(clashes "$t")"
+done
+
 # Default bar stays untouched when vim is not in VL_SEGMENTS.
 a=$(render_raw '{"model":{"display_name":"Opus"}}' "$TMP/default.conf")
 b=$(render_raw '{"model":{"display_name":"Opus"},"vim":{"mode":"NORMAL"}}' "$TMP/default.conf")
