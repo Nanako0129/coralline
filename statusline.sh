@@ -341,8 +341,13 @@ if [ "$VL_STYLE" = "lean" ]; then
 fi
 
 # Current epoch, computed once. printf %(...)T is a fork-free builtin on
-# bash 4.2+ (incl. Git Bash); fall back to a single date call on macOS 3.2.
-printf -v NOW '%(%s)T' -1 2>/dev/null || NOW=$(date +%s)
+# bash 4.2+ (incl. Git Bash); fall back to a single date call on macOS 3.2, which
+# also brings the clock texts now_strftime needs there.
+_NOW_24="" _NOW_12=""
+printf -v NOW '%(%s)T' -1 2>/dev/null || {
+  NOW=$(LC_ALL=C exec date '+%s|%H:%M:%S|%I:%M:%S %p')
+  _NOW_12="${NOW##*|}"; _NOW_24="${NOW#*|}"; _NOW_24="${_NOW_24%|*}"; NOW="${NOW%%|*}"
+}
 
 # ── ANSI primitives ──────────────────────────────────────────────────────────
 R=$'\033[0m'
@@ -1550,9 +1555,16 @@ trunc() {  # → _TR ; $1 clipped to $2 visible chars, middle-truncated with …
   _TR="${s:0:head}…${s:start}"
 }
 
-now_strftime() {  # → _T ; $1=strftime fmt. Fork-free on bash 4.2+, one date call on 3.2.
+now_strftime() {  # → _T ; $1=strftime fmt. Fork-free; on bash 3.2 from the date call that set NOW.
   # Force C locale so %p is AM/PM (matched/lowercased by the caller), not localized.
-  LC_ALL=C printf -v _T "%($1)T" -1 2>/dev/null || _T=$(LC_ALL=C date "+$1")
+  LC_ALL=C printf -v _T "%($1)T" -1 2>/dev/null && return
+  case "$1|${_NOW_24:-}" in
+    ('%H:%M:%S|'?*)    _T="$_NOW_24" ;;
+    ('%H:%M|'?*)       _T="${_NOW_24%:*}" ;;
+    ('%I:%M:%S %p|'?*) _T="$_NOW_12" ;;
+    ('%I:%M %p|'?*)    _T="${_NOW_12%:*} ${_NOW_12##* }" ;;
+    (*)                _T=$(LC_ALL=C exec date "+$1") ;;
+  esac
 }
 
 # JSON-string escape for the --subagent output protocol → _JS. Pure bash so the
@@ -2844,7 +2856,7 @@ if [ "$SUBAGENT_MODE" = "1" ]; then
   # snapshot, so only the newest is current: slurp the stream (-s) and render
   # just the last document — otherwise stale rows (and duplicate ids) would
   # precede the fresh ones.
-  SUB_LINES=$(printf '%s' "$input" | jq -rs '
+  SUB_LINES=$(exec jq -rs '
     def scrub: tostring | gsub("[\\x00-\\x1f\\x7f\u0080-\u009f]"; "");
     (last // {}) as $d |
     ($d.tasks[]? | [
@@ -2860,7 +2872,7 @@ if [ "$SUBAGENT_MODE" = "1" ]; then
       (.model // ""),
       (.contextWindowSize // ""),
       (.tokenCount // "")
-    ] | map(scrub) | join("\u001f"))' 2>/dev/null)
+    ] | map(scrub) | join("\u001f"))' 2>/dev/null <<<"$input")
   while IFS=$'\037' read -r sub_kind t_transcript t_id t_name t_label t_desc t_type t_status t_start t_model t_cws t_tok; do
     [ "$sub_kind" = "task" ] || continue
     t_tok="${t_tok%$'\r'}"  # native Windows jq writes CRLF; input CR was scrubbed above
@@ -2889,21 +2901,12 @@ fi
 # Fields are joined with \x1f (unit separator): unlike tab, a non-whitespace
 # IFS preserves empty fields instead of collapsing consecutive delimiters.
 _JSON_OK=0; _CTX_EMPTY=0; _COST_KIND=invalid; _JSON_FIELDS=""
-if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
-  def scrub: tostring | gsub("[\\x00-\\x1f\\x7f\u0080-\u009f]"; "");
-  def member($obj; $name):
-    if ($obj|type) == "object" and ($obj|has($name)) then $obj[$name] else null end;
-  def ctx_value:
-    member(member(.; "context_window"); "used_percentage") as $value |
-    if ($value|type) == "number" or ($value|type) == "string" then $value else null end;
-  def ctx_empty:
-    (member(.; "context_window")) as $ctx |
-    if $ctx == null then true
-    elif ($ctx|type) != "object" then false
-    elif (($ctx|has("used_percentage")) == false) then true
-    else (($ctx.used_percentage == null) or (($ctx.used_percentage|type) == "string" and $ctx.used_percentage == "")) end;
-  def cost_value:
-    member(member(.; "cost"); "total_cost_usd");
+# jq compiles its program on every render, and the agy part is a third of that. It
+# joins only for a payload that names antigravity anywhere, or that has a JSON
+# escape for a letter (\u0061 to \u007a), which could spell it; the program itself
+# still decides from the product field.
+_JQ_AGY='def agy_limits: null; def agy_bucket: "";'
+case "$input" in (*antigravity*|*\\u00[67]*) _JQ_AGY='
   # agy (Antigravity CLI) sends a Claude-Code-shaped payload tagged product
   # "antigravity", with its limits in a quota map instead of rate_limits: one
   # 5h/weekly pair for Gemini models, optional per-model buckets (e.g.
@@ -2957,6 +2960,24 @@ if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
       | sort_by(.frac, .key)
       | if length > 0 then {used_percentage: .[0].used_percentage, resets_at: .[0].resets_at} else null end;
     {five_hour: win("5h"), seven_day: win("weekly")};
+' ;; esac
+# `exec` with a here-string: one fork, where a pipe from printf took three.
+if _JSON_FIELDS=$(exec jq -r '
+  def scrub: tostring | gsub("[\\x00-\\x1f\\x7f\u0080-\u009f]"; "");
+  def member($obj; $name):
+    if ($obj|type) == "object" and ($obj|has($name)) then $obj[$name] else null end;
+  def ctx_value:
+    member(member(.; "context_window"); "used_percentage") as $value |
+    if ($value|type) == "number" or ($value|type) == "string" then $value else null end;
+  def ctx_empty:
+    (member(.; "context_window")) as $ctx |
+    if $ctx == null then true
+    elif ($ctx|type) != "object" then false
+    elif (($ctx|has("used_percentage")) == false) then true
+    else (($ctx.used_percentage == null) or (($ctx.used_percentage|type) == "string" and $ctx.used_percentage == "")) end;
+  def cost_value:
+    member(member(.; "cost"); "total_cost_usd");
+'"$_JQ_AGY"'
   if type != "object" then error("non-object root") else
   (member(.; "product") == "antigravity") as $agy |
   (if $agy and member(.; "rate_limits") == null then .rate_limits = agy_limits else . end) |
@@ -3007,7 +3028,7 @@ if _JSON_FIELDS=$(printf '%s' "$input" | jq -r '
     (member(.; "transcript_path") // ""),
     (member(.; "session_id") // "")
   ] | map(scrub) | join("\u001f")
-  end' 2>/dev/null); then
+  end' 2>/dev/null <<<"$input"); then
   _JSON_OK=1
 fi
 IFS=$'\037' read -r cwd model ctx_pct _CTX_EMPTY tok_in tok_out tok_cr tok_cw \

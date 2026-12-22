@@ -419,7 +419,7 @@ Remove-Item -LiteralPath (Join-Path $HOME '.claude\coralline.conf') -Force -Erro
 | Windows with Git Bash | Bash renderer |
 | Windows without Git Bash | 原生 Windows PowerShell 5.1 renderer |
 
-Renderer 全程在本機執行：不呼叫網路或 API，也不使用 token。Bash 主列只用一次 `jq` 解析 payload；兩種 renderer 每次 render 最多呼叫一次 `git status --porcelain=v2 --branch`，預設區段不會啟動其他 process；選用的 `project` 與 `stash` 在 Bash 主列直接讀取 git 自己的檔案，只有這些檔案無法判定的情況（submodule、經過符號連結的路徑、reftable repository）才會另外呼叫 git；原生 renderer 則仍會為它們各自呼叫 git。可重現的量測方法見 [BENCHMARK.zh-TW.md](./BENCHMARK.zh-TW.md)，來源是 [PR #65](https://github.com/Nanako0129/coralline/pull/65)。
+Renderer 全程在本機執行：不呼叫網路或 API，也不使用 token。Bash 主列只用一次 `jq` 解析 payload；兩種 renderer 每次 render 最多呼叫一次 `git status --porcelain=v2 --branch`，預設區段不會啟動其他 process，只有 4.2 以前的 Bash（例如 macOS 內建的版本）會多一次 `date`；選用的 `project` 與 `stash` 在 Bash 主列直接讀取 git 自己的檔案，只有這些檔案無法判定的情況（submodule、經過符號連結的路徑、reftable repository）才會另外呼叫 git；原生 renderer 則仍會為它們各自呼叫 git。可重現的量測方法見 [BENCHMARK.zh-TW.md](./BENCHMARK.zh-TW.md)，來源是 [PR #65](https://github.com/Nanako0129/coralline/pull/65)。
 
 ## 支持、致謝與授權
 

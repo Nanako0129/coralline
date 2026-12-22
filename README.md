@@ -419,7 +419,7 @@ Remove-Item -LiteralPath (Join-Path $HOME '.claude\coralline.conf') -Force -Erro
 | Windows with Git Bash | Bash renderer |
 | Windows without Git Bash | native Windows PowerShell 5.1 renderer |
 
-The renderer is local: no network or API calls and zero token use. The Bash main bar parses its payload with one `jq` call; both renderers use at most one `git status --porcelain=v2 --branch` call per render, and the default segments start no other process; in the Bash bar the opt-in `project` and `stash` read git's own files and call git only for layouts those files do not settle (a submodule, a path through a symlink, a reftable repository), while the native renderer runs git calls of their own for them. Reproducible measurement guidance is in [BENCHMARK.md](./BENCHMARK.md), introduced in [PR #65](https://github.com/Nanako0129/coralline/pull/65).
+The renderer is local: no network or API calls and zero token use. The Bash main bar parses its payload with one `jq` call; both renderers use at most one `git status --porcelain=v2 --branch` call per render, and the default segments start no other process, except one `date` call on a Bash older than 4.2, such as the stock macOS one; in the Bash bar the opt-in `project` and `stash` read git's own files and call git only for layouts those files do not settle (a submodule, a path through a symlink, a reftable repository), while the native renderer runs git calls of their own for them. Reproducible measurement guidance is in [BENCHMARK.md](./BENCHMARK.md), introduced in [PR #65](https://github.com/Nanako0129/coralline/pull/65).
 
 ## Support, acknowledgements, and license
 
