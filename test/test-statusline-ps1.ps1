@@ -2414,6 +2414,15 @@ fi
     [void](Invoke-BashStatusline (Json $statePayload) $missingReadonlyConfig $stateEnvRead)
     Check 'WIN-02 no-sample leaves missing roots absent' (-not [IO.File]::Exists((Join-Path $missingReadonlyRoot 'burn.tsv')) -and -not [IO.Directory]::Exists((Join-Path $missingReadonlyRoot 'limit5.d')))
 
+    # What a rewrite leaves of a flat run at a percent that began long ago: its first row,
+    # the newest one from before the 600 s window (plus 60 s), the last 10 s, and the
+    # sample this render appends.
+    function Get-FlatRunRows([long]$First, [string]$Pct) {
+        $expected = @($First, ($fixedNow - 661L)) + @(1..10 | ForEach-Object { $fixedNow - 11L + $_ })
+        $lines = @($expected | ForEach-Object { ([long]$_).ToString($Invariant) + "`t" + $Pct + "`t1015900" })
+        return (@($lines + "1000000`t41.200`t1015900") -join '|')
+    }
+
     # A valid marker directory is ignored and a bounded TSV is trimmed/healed.
     $mutableRoot = Join-Path $stateRoot 'mutable'
     $mutableConfig = New-StateConfig 'win02-mutable' $mutableRoot 'burn' $false
@@ -2432,7 +2441,7 @@ fi
     $mutableRun = Invoke-Statusline (Json $statePayload) $mutableConfig $stateEnvWrite '' 30000
     Check-Run 'WIN-02 mutable burn trim/heal' $mutableRun
     $mutableRows = [IO.File]::ReadAllLines($mutablePath, $StrictUtf8)
-    Check 'WIN-02 mutable burn trims to BURN_TRIM and heals stale row' ($mutableRows.Count -eq 1500 -and -not ($mutableRows -contains "999998`t010.000`t999997"))
+    Check 'WIN-02 mutable burn keeps the rows that matter and heals stale row' (($mutableRows -join '|') -ceq (Get-FlatRunRows ($fixedNow - 1500L) '10.000'))
     Check 'WIN-02 mutable burn leaves marker tree byte exact' ((Snapshot-StateTree $mutableMarker) -ceq $markerBefore)
     # Trim keeps the tail, in order. A row count alone would pass on rewritten,
     # reordered or partially written content.
@@ -2556,7 +2565,10 @@ fi
     Write-Utf8 $overPath $overLines.ToString()
     $overPs = Invoke-Statusline (Json $statePayload) $overConfig $stateEnvWrite '' 30000
     Check-Run 'WIN-02 PowerShell burn cap+1 watchdog' $overPs
-    Check 'WIN-02 PowerShell burn cap+1 heals the oversized TSV to BURN_TRIM' (([IO.File]::ReadAllLines($overPath, $StrictUtf8)).Count -eq 1500)
+    # Newest first in this file, so the parse window leaves out the two newest rows: the
+    # flat run keeps its first row, the newest old one, 8 of the last 10 s, and the sample.
+    $overRows = [IO.File]::ReadAllLines($overPath, $StrictUtf8)
+    Check 'WIN-02 PowerShell burn cap+1 heals the oversized TSV' ($overRows.Count -eq 11 -and $overRows -ccontains (($fixedNow - 4097L).ToString($Invariant) + "`t10.000`t1015900") -and $overRows -ccontains "1000000`t41.200`t1015900")
     Check 'WIN-02 PowerShell burn cap+1 creates no ignored marker store' (-not [IO.Directory]::Exists((Join-Path $overRoot 'burn.d')))
     $overLimit = Join-Path $overRoot 'limit5.d'
     if ([IO.Directory]::Exists($overLimit)) { [IO.Directory]::Delete($overLimit, $true) }
@@ -2566,8 +2578,8 @@ fi
     Check-Run 'WIN-02 PowerShell limit cap+1 watchdog' $overPs2
     Check 'WIN-02 PowerShell limit cap+1 frozen' ((Get-ImmediateNames $overLimit).Count -eq 513)
 
-    # Every store past BURN_TRIM + BURN_SLACK trims, including one past the 4096-row
-    # parse window, which used to be refused and never trimmed again.
+    # Every store past BURN_TRIM + BURN_SLACK is rewritten, including one past the
+    # 4096-row parse window, which used to be refused and never trimmed again.
     foreach ($rawCount in @(3967,3968,4096)) {
         $boundaryRoot = Join-Path $stateRoot ("burn-boundary-$rawCount")
         $boundaryConfig = New-StateConfig ("win02-burn-boundary-$rawCount") $boundaryRoot 'burn' $false
@@ -2577,7 +2589,7 @@ fi
         Write-Utf8 $boundaryStore $boundaryLines.ToString()
         $boundaryRun = Invoke-Statusline (Json $statePayload) $boundaryConfig $stateEnvWrite '' 30000
         Check-Run "WIN-02 PowerShell burn raw boundary $rawCount" $boundaryRun
-        Check "WIN-02 burn raw boundary $rawCount" (([IO.File]::ReadAllLines($boundaryStore, $StrictUtf8)).Count -eq 1500)
+        Check "WIN-02 burn raw boundary $rawCount" (([IO.File]::ReadAllLines($boundaryStore, $StrictUtf8)).Count -eq $(if ($rawCount -eq 4096) { 12 } else { 13 }))
     }
 
     # A store past the parse window heals identically in both runtimes. Found on a
@@ -2613,10 +2625,53 @@ fi
         else { $stuckWrite = Invoke-BashStatusline (Json $statePayload) $stuckConfig $stateEnvWrite }
         Check-Run "WIN-02 $runtime stuck store heal" $stuckWrite
         $stuckRows = [IO.File]::ReadAllLines($stuckPath, $StrictUtf8)
-        Check "WIN-02 $runtime stuck store heals to the newest BURN_TRIM rows" ($stuckRows.Count -eq 1500 -and $stuckRows[0] -ceq "998501`t10.000`t1015900" -and $stuckRows[1499] -ceq "1000000`t41.200`t1015900")
+        Check "WIN-02 $runtime stuck store heals to the rows that matter" (($stuckRows -join '|') -ceq (Get-FlatRunRows ($fixedNow - 4095L) '10.000'))
         $stuckStores[$runtime] = [IO.File]::ReadAllText($stuckPath, $Utf8NoBom)
     }
     Check 'WIN-02 stuck store heal is byte-identical across runtimes' ($stuckStores['ps'] -ceq $stuckStores['bash'])
+
+    # Both runtimes can share a store, so they must drop the same rows. One store has
+    # rises, falls, late rows, a passed reset and a second account; the next has more
+    # than 128 old changes; the last two reach the row cap, or stay under it, with rows
+    # too recent to drop.
+    $mixed = New-Object Text.StringBuilder
+    for ($i = 0; $i -lt 1400; $i++) {
+        $at = $fixedNow - 1400L + $i
+        if ($i % 41 -eq 0) { $at -= 3L }
+        $mixedPct = [int][Math]::Floor($i / 90) + 5
+        if ($i % 97 -eq 0) { $mixedPct -= 2 }
+        $mixedReset = 1015900L
+        if ($i % 13 -eq 0) { $mixedReset = 1016500L }
+        if ($i -lt 60) { $mixedReset = 999000L }
+        [void]$mixed.Append($at.ToString($Invariant) + "`t" + $mixedPct.ToString($Invariant) + "." + ($i % 10).ToString($Invariant) + "00`t" + $mixedReset.ToString($Invariant) + "`n")
+    }
+    $lagging = New-Object Text.StringBuilder
+    for ($i = 0; $i -lt 1100; $i++) { [void]$lagging.Append(($fixedNow - 1100L + $i).ToString($Invariant) + "`t" + (20 + $i % 2).ToString($Invariant) + ".000`t1015900`n") }
+    $recent = New-Object Text.StringBuilder
+    for ($i = 0; $i -lt 8; $i++) { [void]$recent.Append(($fixedNow - 8L + $i).ToString($Invariant) + "`t30.000`t1015900`n") }
+    foreach ($case in @(
+        [pscustomobject]@{ Name='mixed';   Text=$mixed.ToString();   Trim=1500; Slack=500; Rows=0 },
+        [pscustomobject]@{ Name='lagging'; Text=$lagging.ToString(); Trim=1500; Slack=500; Rows=0 },
+        [pscustomobject]@{ Name='capped';  Text=$recent.ToString();  Trim=3;    Slack=1;   Rows=3 },
+        [pscustomobject]@{ Name='waiting'; Text=$recent.ToString();  Trim=3;    Slack=9;   Rows=9 }
+    )) {
+        $dropStores = @{}
+        foreach ($runtime in @('ps','bash')) {
+            $dropRoot = Join-Path $stateRoot ("drop-$($case.Name)-$runtime")
+            $dropConfig = New-StateConfig ("win02-drop-$($case.Name)-$runtime") $dropRoot 'burn' $false
+            [IO.File]::AppendAllText($dropConfig, "BURN_TRIM=$($case.Trim)`nBURN_SLACK=$($case.Slack)`n", $Utf8NoBom)
+            $dropPath = Join-Path $dropRoot 'burn.tsv'
+            Write-Utf8 $dropPath $case.Text
+            if ($runtime -eq 'ps') { $dropRun = Invoke-Statusline (Json $statePayload) $dropConfig $stateEnvWrite '' 30000 }
+            else { $dropRun = Invoke-BashStatusline (Json $statePayload) $dropConfig $stateEnvWrite }
+            Check-Run "WIN-02 $runtime redundant rows, $($case.Name)" $dropRun
+            $dropStores[$runtime] = [IO.File]::ReadAllText($dropPath, $Utf8NoBom)
+        }
+        Check "WIN-02 redundant rows are the same across runtimes, $($case.Name)" ($dropStores['ps'] -ceq $dropStores['bash'])
+        $dropCount = $dropStores['ps'].Split("`n").Length - 1
+        $dropLimit = $case.Text.Split("`n").Length - 1 - 128
+        Check "WIN-02 redundant rows count, $($case.Name)" ($(if ($case.Rows -gt 0) { $dropCount -eq $case.Rows } else { $dropCount -gt 13 -and $dropCount -lt $dropLimit }))
+    }
 
     # Row accept/reject and pct canonicalisation are pinned against the Bash reader:
     # the implausible sentinel forces a rewrite, and the rewrite holds exactly the
@@ -2681,9 +2736,9 @@ fi
     $steadyPs = Invoke-Statusline (Json $statePayload) $steadyConfig $stateEnvWrite '' 5000
     Check-Run 'WIN-02 PowerShell 1500-entry steady render' $steadyPs
     Check 'WIN-02 PowerShell 1500-entry steady render under 3s' ($steadyPs.ElapsedMs -lt 3000)
-    # BURN_SLACK (default 500) batches the steady-state trim as in Bash: the append
-    # lands and no rewrite happens until the store passes BURN_TRIM + BURN_SLACK.
-    Check 'WIN-02 PowerShell 1500-entry steady render defers the trim within BURN_SLACK' (([IO.File]::ReadAllLines($steadyStore, $StrictUtf8)).Count -eq 1501)
+    # Its rows repeat one reading, so that render also drops the redundant ones,
+    # well before the store passes BURN_TRIM + BURN_SLACK.
+    Check 'WIN-02 PowerShell 1500-entry steady render compacts the store' (([IO.File]::ReadAllLines($steadyStore, $StrictUtf8)).Count -eq 13)
     $steadyBash = Invoke-BashStatusline (Json $statePayload) $steadyConfig $stateEnvRead
     Check-Run 'WIN-02 Bash 1500-entry steady render' $steadyBash
     Check 'WIN-02 Bash 1500-entry steady render under 3s' ($steadyBash.ElapsedMs -lt 3000)

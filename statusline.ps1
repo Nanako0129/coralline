@@ -1989,6 +1989,63 @@ $BurnRowPattern = [regex]::new('^(0|[1-9][0-9]{0,11})\t(?:(0|[1-9][0-9]?|100)(?:
 $BurnLongRecordPattern = [regex]::new('^[^\n]{4097}', ([Text.RegularExpressions.RegexOptions]::Multiline -bor [Text.RegularExpressions.RegexOptions]::CultureInvariant))
 $Latin1 = [Text.Encoding]::GetEncoding(28591)
 
+# Marks the rows no estimate can depend on, now or after later appends. The rules
+# and their reasons are in statusline.sh (burn_eta_5h), and both runtimes must mark
+# the same rows, since they can share a store.
+function Get-BurnRedundantRows([object[]]$Rows, [long]$NowValue, [int]$Window) {
+    $drop = [bool[]]::new($Rows.Length)
+    $count = 0
+    $settled = $NowValue - 10L
+    $oldest = $NowValue - $Window - 60L
+    $top = 0L
+    $byReset = [System.Collections.Generic.Dictionary[long,System.Collections.Generic.List[int]]]::new()
+    $list = $null
+    for ($i = 0; $i -lt $Rows.Length; $i++) {
+        $reset = $Rows[$i][0]
+        if ($reset -gt $top) { $top = $reset }
+        if (-not $byReset.TryGetValue($reset, [ref]$list)) {
+            $list = [System.Collections.Generic.List[int]]::new()
+            $byReset[$reset] = $list
+        }
+        $list.Add($i)
+    }
+    foreach ($reset in $byReset.Keys) {
+        $ids = $byReset[$reset].ToArray()
+        if ($reset -lt ($NowValue - 60L) -and $reset -lt $top) {
+            foreach ($id in $ids) { $drop[$id] = $true }
+            $count += $ids.Length
+            continue
+        }
+        $n = $ids.Length
+        $times = [long[]]::new($n)
+        for ($j = 0; $j -lt $n; $j++) { $times[$j] = $Rows[$ids[$j]][1] }
+        [Array]::Sort($times, $ids)
+        # The whole percent, times 1000: comparing it needs no division.
+        $whole = [long[]]::new($n)
+        $old = -1; $rise = -1; $turns = 0
+        for ($j = 0; $j -lt $n; $j++) {
+            $pct = $Rows[$ids[$j]][2]
+            $whole[$j] = $pct - ($pct % 1000L)
+            if ($times[$j] -lt $oldest) {
+                $old = $j
+                if ($j -gt 0 -and $whole[$j] -ne $whole[$j - 1]) {
+                    $turns++
+                    if ($whole[$j] -gt $whole[$j - 1]) { $rise = $j }
+                }
+            }
+        }
+        for ($j = 0; $j -lt ($n - 1); $j++) {
+            if ($j -eq $old) { continue }
+            if ($j -lt $old -and $turns -gt 128) {
+                if ($rise -ge 0 -and ($j -eq $rise -or $j -eq ($rise - 1))) { continue }
+            } elseif ($j -eq 0 -or $times[$j] -ge $settled -or $whole[$j] -ne $whole[$j - 1]) { continue }
+            $drop[$ids[$j]] = $true
+            $count++
+        }
+    }
+    return [pscustomobject]@{ Drop=$drop; Count=$count }
+}
+
 # The reader parses at most the newest 4096 physical rows, as the Bash reader does.
 # A store holding more used to be refused outright and so was never trimmed again:
 # a render cancelled after its append but before its trim leaves one row behind,
@@ -1996,7 +2053,7 @@ $Latin1 = [Text.Encoding]::GetEncoding(28591)
 # read from its tail and, on a mutating render, rewritten to its newest BURN_TRIM
 # rows, because physical then exceeds any BURN_TRIM + BURN_SLACK. The 1 MiB and
 # 4096-byte record caps still refuse the whole file, unrewritten.
-function Read-BurnState([string]$Path, [long]$NowValue, [int]$Trim, [int]$Slack, [bool]$Mutate) {
+function Read-BurnState([string]$Path, [long]$NowValue, [int]$Trim, [int]$Slack, [int]$Window, [bool]$Mutate) {
     if (-not [IO.File]::Exists($Path)) {
         if (Test-StateObjectExists $Path) { return [pscustomobject]@{ Complete=$false; Exists=$false; Raw=0; Rows=@() } }
         if (Test-NoReparseComponents $Path) { return [pscustomobject]@{ Complete=$true; Exists=$false; Raw=0; Rows=@() } }
@@ -2004,7 +2061,7 @@ function Read-BurnState([string]$Path, [long]$NowValue, [int]$Trim, [int]$Slack,
     }
     if (-not (Test-StateRegularFile $Path)) { return [pscustomobject]@{ Complete=$false; Exists=$true; Raw=0; Rows=@() } }
     # Sweep here, not in Write-BurnState: a rewrite happens only once the store is
-    # over BURN_TRIM or needs healing, and orphans have to be retired on every
+    # over BURN_TRIM, holds a batch of redundant rows or needs healing, and orphans have to be retired on every
     # mutating render, which is where the Bash runtime sweeps them.
     if ($Mutate) {
         $sweepParent = $null
@@ -2083,11 +2140,16 @@ function Read-BurnState([string]$Path, [long]$NowValue, [int]$Trim, [int]$Slack,
     }
 
     $finalRows = $rows.ToArray()
-    if ($Mutate -and ($physical -gt ($Trim + $Slack) -or $heal)) {
-        $start = [Math]::Max(0, $finalRows.Length - $Trim)
-        $keep = [object[]]::new($finalRows.Length - $start)
-        [Array]::Copy($finalRows, $start, $keep, 0, $keep.Length)
-        [void](Write-BurnState $Path $keep $true)
+    if ($Mutate) {
+        $redundant = Get-BurnRedundantRows $finalRows $NowValue $Window
+        $capped = $physical -gt ($Trim + $Slack) -or $heal
+        if ($capped -or $redundant.Count -ge 128) {
+            $kept = [System.Collections.Generic.List[object]]::new()
+            for ($i = 0; $i -lt $finalRows.Length; $i++) { if (-not $redundant.Drop[$i]) { $kept.Add($finalRows[$i]) } }
+            # The row cap only counts when it is what triggered the rewrite.
+            if ($capped -and $kept.Count -gt $Trim) { $kept.RemoveRange(0, $kept.Count - $Trim) }
+            [void](Write-BurnState $Path $kept.ToArray() $true)
+        }
     }
     return [pscustomobject]@{ Complete=$true; Exists=$true; Raw=$physical; Rows=$finalRows }
 }
@@ -2423,7 +2485,7 @@ function Get-CorallineState([bool]$BurnGate, [bool]$Limit5Gate, [bool]$Limit7Gat
     if (-not $collision) {
         if ($BurnGate -and $null -ne $burnPaths) {
             [void](Append-BurnState $burnPaths.Base $currentBurn $mutate)
-            $burnSnapshot = Read-BurnState $burnPaths.Base $Now $trim $slack $mutate
+            $burnSnapshot = Read-BurnState $burnPaths.Base $Now $trim $slack $window $mutate
         }
         if ($Limit5Gate -and $null -ne $limit5Paths) { $limit5Snapshot = Get-StateDirectorySnapshot $limit5Paths.Root 512 $Now 21600L }
         if ($Limit7Gate -and $null -ne $limit7Paths) { $limit7Snapshot = Get-StateDirectorySnapshot $limit7Paths.Root 512 $Now 691200L }

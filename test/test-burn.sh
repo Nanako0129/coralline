@@ -217,16 +217,27 @@ eq 'stuck store read-only parses the newest 4096 rows' "$_B5_RAW" 'warming 0 0 1
 if cmp -s "$BURN_FILE" "$CASE/before"; then ok 'stuck store read-only leaves the file untouched'; else bad 'stuck store read-only leaves the file untouched' changed; fi
 _CUR_BURN_VALID=0; burn_eta_5h 1
 eq 'stuck store mutable read keeps its estimate' "$_B5_RAW" 'warming 0 0 10000 11700'
-eq 'stuck store heals to BURN_TRIM rows' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 1500
-IFS=$'\t' read -r _FIRST _ _ < "$BURN_FILE"; eq 'stuck store keeps the newest rows' "$_FIRST" 1002700
+# One flat run: its first row, the newest one from before the window, and the last
+# 10 seconds.
+eq 'stuck store heals to the rows that matter' "$(cut -f1 "$BURN_FILE" | tr '\n' ' ')" \
+  '1000104 1003539 1004190 1004191 1004192 1004193 1004194 1004195 1004196 1004197 1004198 1004199 '
 eq 'stuck store heal keeps the last row' "$(tail -n 1 "$BURN_FILE")" $'1004199\t10.000\t1015900'
 _CUR_BURN_VALID=0; burn_eta_5h 1
 eq 'healed store reads back to the same estimate' "$_B5_RAW" 'warming 0 0 10000 11700'
-# The largest allowed trim + slack still heals one row past the window.
+# Rows that all matter (every other one rises, all inside the window) still fall
+# back to the row cap. The largest allowed trim + slack heals one row past the
+# parse window.
+busy_store() {  # $1=path $2=rows
+  LC_ALL=C awk -v n="$2" 'BEGIN { for (i = 0; i < n; i++) printf "%d\t%d\t1015900\n", 1000000 + i, 10 + i % 2 }' > "$1"
+}
+CORALLINE_BURN_WINDOW=86400
+busy_store "$BURN_FILE" 4200; _CUR_BURN_VALID=0; burn_eta_5h 1
+eq 'busy store heals to BURN_TRIM rows' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 1500
+IFS=$'\t' read -r _FIRST _ _ < "$BURN_FILE"; eq 'busy store keeps the newest rows' "$_FIRST" 1002700
 BURN_TRIM=3000; BURN_SLACK=1000
-stuck_store "$BURN_FILE" 4097; _CUR_BURN_VALID=0; burn_eta_5h 1
-eq 'stuck store heals at max trim and slack' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 3000
-BURN_TRIM=1500; BURN_SLACK=0
+busy_store "$BURN_FILE" 4097; _CUR_BURN_VALID=0; burn_eta_5h 1
+eq 'busy store heals at max trim and slack' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 3000
+BURN_TRIM=1500; BURN_SLACK=0; CORALLINE_BURN_WINDOW=600
 # The byte and record caps still refuse the whole file and never rewrite it.
 stuck_store "$BURN_FILE" 4200; printf '%05000d\t10\t1015900\n' 1 >> "$BURN_FILE"; cp "$BURN_FILE" "$CASE/before"
 _CUR_BURN_VALID=0; burn_eta_5h 1
@@ -731,6 +742,93 @@ run5h '1\t6\t9\n2\t7\t9\n9999000\t99\t99999999\n' 6 1
 if grep -q 99999999 "$BURN_FILE"; then bad 'heal is not deferred by slack' present; else ok 'heal is not deferred by slack'; fi
 BURN_TRIM=1500; BURN_SLACK=0
 
+# Compaction: a rewrite drops the rows no later estimate can depend on. Each history
+# is replayed twice, into a store that is never rewritten and into one that is, and
+# both must give the same estimator line at every step. The rows arrive out of order
+# now and then, as they do from a render that started a few seconds earlier.
+CASE="$TMPD/compact"; mkdir -p "$CASE"
+unit_gate "$CASE" 1000000 '' '' '' '' 1
+BURN_TRIM=3000; BURN_SLACK=1000
+history() {  # $1=seed $2=sessions $3=lagging $4=steps -> arrival, sample, pct, reset
+  LC_ALL=C awk -v seed="$1" -v ns="$2" -v lag="$3" -v steps="$4" 'BEGIN {
+    srand(seed); rst = 1000900; for (k = 0; k < ns; k++) own[k] = 5
+    p = 5
+    for (i = 1; i <= steps; i++) {
+      now = 1000000 + i
+      if (now > rst) { rst += 18000; p = 0; for (k = 0; k < ns; k++) own[k] = 0 }
+      if (i % 700 < 350 && rand() < 0.03) p += rand() * 2        # bursts, then idle stretches
+      k = int(rand() * ns)
+      if (!lag || k == 0 || rand() < 0.01) own[k] = p
+      late = (rand() < 0.05 ? int(rand() * 4) : 0)
+      printf "%d\t%d\t%.3f\t%d\n", now, now - late, own[k], (ns > 2 && !lag && k == 2 ? rst + 777 : rst)
+    }
+  }'
+}
+replay() {  # $1=label, then history arguments
+  local label="$1" at smp pct rst n=0 checks=0 differ=0 want most=0 size; shift
+  : > "$CASE/full"; : > "$CASE/small"
+  history "$@" > "$CASE/rows"
+  while IFS=$'\t' read -r at smp pct rst; do
+    printf '%s\t%s\t%s\n' "$smp" "$pct" "$rst" >> "$CASE/full"
+    printf '%s\t%s\t%s\n' "$smp" "$pct" "$rst" >> "$CASE/small"
+    n=$(( n + 1 )); [ $(( n % 37 )) = 0 ] || continue
+    NOW=$at; _CUR_BURN_VALID=1; _CUR_BURN_SAMP=$at; _CUR_BURN_RST=$rst
+    _CUR_BURN_PCT=$(( 10#${pct%.*} * 1000 + 10#${pct#*.} ))
+    cp "$CASE/full" "$BURN_FILE"; burn_eta_5h 0; want=$_B5_RAW
+    cp "$CASE/small" "$BURN_FILE"; burn_eta_5h 1; cp "$BURN_FILE" "$CASE/small"
+    checks=$(( checks + 1 )); [ -n "$want" ] && [ "$_B5_RAW" = "$want" ] || differ=$(( differ + 1 ))
+    size=$(wc -l < "$CASE/small"); [ "$size" -gt "$most" ] && most=$(( size ))
+  done < "$CASE/rows"
+  eq "compaction keeps every estimate: $label ($checks checks)" "$differ" 0
+  if [ "$most" -lt "$SMALL" ]; then ok "compacted store stays small: $label"; else bad "compacted store stays small: $label" "$most rows"; fi
+}
+SMALL=250; replay 'one session' 11 1 0 1800
+SMALL=250; replay 'three sessions, two accounts' 12 3 0 1800
+SMALL=900; replay 'three sessions, two lagging' 13 3 1 1800
+# A longer lookback finds its rises in a store that a shorter one compacted.
+_CUR_BURN_VALID=0
+{ printf '1000800\t5\t1015900\n1000900\t6\t1015900\n1001000\t7\t1015900\n1001200\t8\t1015900\n'
+  LC_ALL=C awk 'BEGIN { for (i = 1001300; i < 1001500; i++) printf "%d\t8\t1015900\n", i }'; } > "$BURN_FILE"
+NOW=1002001; CORALLINE_BURN_WINDOW=1200; burn_eta_5h 0; WANT=$_B5_RAW
+case "$WANT" in (active*) ok 'fixture is active for the longer lookback' ;; (*) bad 'fixture is active for the longer lookback' "$WANT" ;; esac
+NOW=1002000; CORALLINE_BURN_WINDOW=600; burn_eta_5h 1
+eq 'the shorter lookback compacted the store' "$(cut -f1 "$BURN_FILE" | tr '\n' ' ')" '1000800 1000900 1001000 1001200 1001339 1001499 '
+NOW=1002001; CORALLINE_BURN_WINDOW=1200; burn_eta_5h 0; eq 'the longer lookback keeps its estimate' "$_B5_RAW" "$WANT"
+CORALLINE_BURN_WINDOW=600
+# Past 128 old changes only one rising pair and the newest old row stay.
+LC_ALL=C awk 'BEGIN { for (i = 0; i < 400; i++) printf "%d\t%d\t1015900\n", 1000000 + i, 10 + i % 2 }' > "$BURN_FILE"
+NOW=1002000; burn_eta_5h 1; eq 'many old changes shrink to one rise' "$(cut -f1 "$BURN_FILE" | tr '\n' ' ')" '1000398 1000399 '
+eq 'and still read idle' "$_B5_STATE" idle
+burn_eta_5h 1; eq 'idle after the rewrite too' "$_B5_STATE" idle
+printf '1000000\t7\t99999999\n' > "$BURN_FILE"; NOW=1000000; burn_eta_5h 1
+eq 'a store of unusable rows heals to empty' "$(wc -c < "$BURN_FILE" | tr -d ' ')" 0
+# A rewrite for redundant rows alone drops only those, whatever BURN_TRIM says.
+{ printf '1000000\t5\t1015900\n'
+  LC_ALL=C awk 'BEGIN { for (i = 10; i < 140; i++) printf "%d\t6\t1015900\n", 1000000 + i
+                        for (i = 0; i < 20; i++) printf "%d\t%d\t1015900\n", 1000200 + i, 7 + i % 2 }'; } > "$BURN_FILE"
+BURN_TRIM=5; BURN_SLACK=1000; NOW=1000400; burn_eta_5h 1
+eq 'compaction alone ignores the row cap' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 22
+BURN_TRIM=3000
+(umask 022; LC_ALL=C awk 'BEGIN { for (i = 0; i < 140; i++) printf "%d\t6\t1015900\n", 1000000 + i }' > "$BURN_FILE"
+ chmod 600 "$BURN_FILE"; burn_eta_5h 1)
+eq 'the rewrite happened' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 2
+case "$(ls -l "$BURN_FILE")" in (-rw-------*) ok 'a rewrite keeps a private store private' ;; (*) bad 'a rewrite keeps a private store private' "$(ls -l "$BURN_FILE")" ;; esac
+# Redundant rows collect to a batch before a render pays the rewrite.
+flat() { LC_ALL=C awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "%d\t7\t1015900\n", 1000000 + i }' > "$BURN_FILE"; }
+_CUR_BURN_VALID=0; NOW=1000300
+flat 120; burn_eta_5h 1; eq 'a few redundant rows wait' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 120
+flat 131; burn_eta_5h 1; eq 'a batch of them is dropped' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 2
+# The rise that makes a flat session idle used to age out of the row cap after about
+# half an hour at one render per second, and the pill went back to warming.
+printf '1000000\t6\t1015900\n1000010\t7\t1015900\n' > "$BURN_FILE"
+BURN_TRIM=1500; BURN_SLACK=500; _CUR_BURN_VALID=0
+for i in 1 2 3 4 5; do
+  LC_ALL=C awk -v from=$(( 1000011 + (i - 1) * 1000 )) 'BEGIN { for (i = 0; i < 1000; i++) printf "%d\t7\t1015900\n", from + i }' >> "$BURN_FILE"
+  NOW=$(( 1000010 + i * 1000 )); burn_eta_5h 1
+done
+eq 'idle survives 5000 flat rows' "$_B5_STATE" idle
+BURN_TRIM=1500; BURN_SLACK=0; NOW=1000000
+
 # Per-(second, window, pct) burn-write election. Tokens carry the store's own
 # file name as prefix (provenance: a shared directory never gets foreign files
 # deleted) and every touch around the claim re-runs the store's TOCTOU guards.
@@ -766,13 +864,22 @@ rm -f "$CASE"/burn.tsv.*.tick
 ln -s /dev/null "$CASE/burn.tsv.999980.1015900.41200.tick"
 _BURN_LEAD=
 state_burn_lead || bad 'lead: sweep round claim' lost
-true_case 'lead sweep: stale token removed' test ! -e "$CASE/burn.tsv.999990.1015900.41200.tick"
+true_case 'lead sweep: stale token goes with the due future one' test ! -e "$CASE/burn.tsv.999990.1015900.41200.tick"
 true_case 'lead sweep: recent-past token kept for stragglers' test -f "$CASE/burn.tsv.999999.1015900.41200.tick"
 true_case 'lead sweep: future token removed' test ! -e "$CASE/burn.tsv.1000002.1015900.41200.tick"
 true_case 'lead sweep: non-numeric epoch kept' test -f "$CASE/burn.tsv.abc.1015900.41200.tick"
 true_case 'lead sweep: two-field name kept' test -f "$CASE/burn.tsv.999990.1015900.tick"
 true_case 'lead sweep: foreign unprefixed file untouched' test -f "$CASE/tick.999990.1015900.41200.tick"
 true_case 'lead sweep: symlink kept' test -L "$CASE/burn.tsv.999980.1015900.41200.tick"
+rm -f "$CASE"/burn.tsv.*.tick 2>/dev/null
+for i in 1 2 3 4 5 6 7; do : > "$CASE/burn.tsv.99998$i.1015900.41200.tick"; done
+_BURN_LEAD=
+state_burn_lead || bad 'lead: batch round claim' lost
+true_case 'lead sweep: seven stale tokens wait' test -f "$CASE/burn.tsv.999981.1015900.41200.tick"
+: > "$CASE/burn.tsv.999988.1015900.41200.tick"; rm -f "$TOK"
+_BURN_LEAD=
+state_burn_lead || bad 'lead: full batch claim' lost
+eq 'lead sweep: the eighth clears the batch' "$(ls "$CASE" | grep -c '^burn\.tsv\.99998')" 0
 rm -f "$CASE"/burn.tsv.*.tick 2>/dev/null
 : > "$CASE/burn.tsv.1000000.1015900.999999999999999999999999.tick"
 : > "$CASE/burn.tsv.999990.1015900.999999999999999999999999.tick"

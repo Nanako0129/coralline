@@ -782,7 +782,7 @@ state_burn_lead() {  # → 0 iff this render must run the burn write path
   case "${_BURN_LEAD:-}" in 1) return 0 ;; 0) return 1 ;; esac
   _BURN_LEAD=0
   [ "${_STATE_BURN_SAFE:-0}" = 1 ] || return 1
-  local slot tok had_c=0 won=0 f n e r p c=0 best=-1
+  local slot tok had_c=0 won=0 f n e r p c=0 best=-1 due=0
   # Same discipline as every store mutation: revalidate immediately before
   # touching the path. If revalidation cannot pass, fail open without creating
   # or deleting anything here.
@@ -843,11 +843,14 @@ state_burn_lead() {  # → 0 iff this render must run the burn write path
   # still finishing second T must find T's token intact while the second-T+1
   # winner runs, or it would reclaim T and double-write (observed in the n=16
   # concurrency regression; 8s outlives any render that is not already
-  # pathological). Future-dated tokens (backwards clock step) drain
-  # immediately. Same-NOW tokens stay. Only plain non-symlink files prefixed
-  # by this store's own name with a strictly numeric epoch.window.pct shape
-  # are ever deleted, and the identities are revalidated again before the
-  # batched rm (mirrors burn_tmp_sweep's cap-and-batch pattern).
+  # pathological). Expired tokens are removed in batches of 8, so steady 1 Hz
+  # rendering forks one rm every 8 renders instead of one per render; an expired
+  # token names a past second and can block nobody meanwhile. Future-dated tokens
+  # (backwards clock step) would block theirs, so they drain immediately.
+  # Same-NOW tokens stay. Only plain non-symlink files prefixed by this store's
+  # own name with a strictly numeric epoch.window.pct shape are ever deleted, and
+  # the identities are revalidated again before the batched rm (mirrors
+  # burn_tmp_sweep's cap-and-batch pattern).
   state_paths_revalidate || return 0
   set --
   for f in "$_SB_BASE".*.tick; do
@@ -863,11 +866,12 @@ state_burn_lead() {  # → 0 iff this render must run the burn write path
     [ "${#r}" -le 12 ] || continue
     case "$p" in (''|*[!0-9]*) continue ;; esac
     [ "${#p}" -le 6 ] || continue
-    [ "$e" -le "$NOW" ] && [ "$e" -ge $(( NOW - 8 )) ] && continue
+    if [ "$e" -gt "$NOW" ]; then due=1
+    elif [ "$e" -ge $(( NOW - 8 )) ]; then continue; fi
     set -- "$@" "$f"; c=$(( c + 1 ))
-    [ "$c" -ge 8 ] && break
+    [ "$c" -ge 8 ] && { due=1; break; }
   done
-  [ "$c" -gt 0 ] && rm -f "$@" 2>/dev/null
+  [ "$due" = 1 ] && rm -f "$@" 2>/dev/null
   return 0
 }
 
@@ -1147,7 +1151,9 @@ burn_eta_5h() {  # → _B5_* from canonical TSV; $1=allow trim/heal mutation
     if state_paths_revalidate && state_no_symlink_path "$tmp" && [ "$_SNP" = "$tmp" ] \
        && [ ! -e "$tmp" ] && [ ! -L "$tmp" ]; then write_tmp=1; fi
   fi
-  out=$(LC_ALL=C awk -F '\t' -v BINMODE=3 -v now="$NOW" -v win="$CORALLINE_BURN_WINDOW" \
+  # The rewrite replaces the store, so its file must not be more readable than a
+  # store the user has restricted.
+  out=$(umask 077; LC_ALL=C exec awk -F '\t' -v BINMODE=3 -v now="$NOW" -v win="$CORALLINE_BURN_WINDOW" \
     -v trim="$BURN_TRIM" -v slack="$BURN_SLACK" \
     -v maxahead="$RL_MAX_5H" -v mutate="$write_tmp" -v tmp="$tmp" \
     -v curvalid="${_CUR_BURN_VALID:-0}" -v csamp="${_CUR_BURN_SAMP:-0}" \
@@ -1212,10 +1218,59 @@ burn_eta_5h() {  # → _B5_* from canonical TSV; $1=allow trim/heal mutation
         if (s > now + 300 || r < s || r > now + maxahead) { heal = 1; continue }
         add_obs(r, s, p)
       }
-      if (mutate && (physical > trim + slack || heal)) {
-        lo = n - trim + 1; if (lo < 1) lo = 1
+      # Mark the rows the estimate below cannot depend on, now or after later
+      # appends. It reads only the newest value of a reset and the moments its
+      # whole percent rises, so per reset, in time order:
+      #   - a row repeating the whole percent of the row before it is redundant.
+      #     The last 10 s stay: a render may still append a row that sorts in there
+      #     (8 s outlives any render, see the tick sweep).
+      #   - rows from before the window can only answer "was there ever a rise", so
+      #     the newest one and one rising pair are enough. This applies only past
+      #     128 changes there, so a session with a longer CORALLINE_BURN_WINDOW
+      #     normally still finds its history. Idle sessions that repeat an outdated
+      #     reading between the current ones do pass it, and this bounds their store.
+      # A reset that has passed is never estimated again unless it is the newest
+      # one stored, so its rows go too.
+      # Only the rewrite skips marked rows; this render still estimates from all
+      # of them.
+      nd = 0
+      if (mutate) {
+        settled = now - 10; oldest = now - win - 60; top = 0
+        for (i = 1; i <= n; i++) {
+          if (rs[i] > top) top = rs[i]
+          if (!(rs[i] in cnt)) resets[++nr] = rs[i]
+          at = ++cnt[rs[i]]; seen[rs[i] SUBSEP at] = sm[i]
+        }
+        for (k = 1; k <= nr; k++) {
+          r = resets[k]; c = cnt[r]; old = 0; rise = 0; turns = 0
+          for (j = 1; j <= c; j++) ts[j] = seen[r SUBSEP j]
+          if (r < now - 60 && r < top) {
+            for (j = 1; j <= c; j++) { drop[pos[r SUBSEP ts[j]]] = 1; nd++ }
+            continue
+          }
+          qsort(ts, 1, c)
+          for (j = 1; j <= c; j++) {
+            id[j] = pos[r SUBSEP ts[j]]; ip[j] = int(pc[id[j]] / 1000)
+            if (ts[j] < oldest) {
+              old = j
+              if (j > 1 && ip[j] != ip[j-1]) { turns++; if (ip[j] > ip[j-1]) rise = j }
+            }
+          }
+          for (j = 1; j < c; j++) {
+            if (j == old) continue
+            if (j < old && turns > 128) { if (rise && (j == rise || j == rise - 1)) continue }
+            else if (j == 1 || ts[j] >= settled || ip[j] != ip[j-1]) continue
+            drop[id[j]] = 1; nd++
+          }
+        }
+      }
+      # Rewriting costs a mv, so marked rows collect to a batch first.
+      if (mutate && (nd >= 128 || physical > trim + slack || heal)) {
+        kept = 0; lo = 1                       # the row cap only counts when it is what triggered
+        if (physical > trim + slack || heal) for (lo = n; lo > 1; lo--) if (!(lo in drop) && ++kept >= trim) break
+        if (lo < 1) lo = 1                     # every row was unusable: write none
         printf "%s", "" > tmp
-        for (i = lo; i <= n; i++) printf "%.0f\t%s\t%.0f\n", sm[i], canon(pc[i]), rs[i] >> tmp
+        for (i = lo; i <= n; i++) if (!(i in drop)) printf "%.0f\t%s\t%.0f\n", sm[i], canon(pc[i]), rs[i] >> tmp
         close(tmp)
       }
       if (curvalid) add_obs(crst + 0, csamp + 0, cpct + 0)
