@@ -152,8 +152,18 @@ export function textWidth(s: string): number {
 interface Seg { bg: string; txt: string }
 type SegFn = (c: Conf, s: State, row: string[]) => Seg | undefined;
 
-function shortDir(cwd: string, home: string, depth: number): string {
-  const short = home && (cwd === home || cwd.startsWith(home + "/")) ? "~" + cwd.slice(home.length) : cwd;
+export function shortDir(cwd: string, home: string, depth: number, win32 = process.platform === "win32"): string {
+  const h = (win32 ? home.replace(/\\/g, "/") : home).replace(/\/+$/, "");
+  let matched = false;
+  if (h) {
+    if (win32) {
+      const cl = cwd.toLowerCase(), hl = h.toLowerCase();
+      matched = cl === hl || cl.startsWith(hl + "/");
+    } else {
+      matched = cwd === h || cwd.startsWith(h + "/");
+    }
+  }
+  const short = matched ? "~" + cwd.slice(h.length) : cwd;
   const parts = short.split("/");
   if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();   // bash IFS drops a trailing empty field
   return parts.length > depth ? `${parts[0]}/${parts[1]}/…/${parts[parts.length - 1]}` : short;
@@ -225,7 +235,7 @@ export function nextToks(prev: Toks | undefined, s: Stream): Toks | undefined {
 const SEGS: Record<string, SegFn> = {
   dir(c, s) {
     if (!s.cwd) return;
-    return { bg: c.VL_BG_DIR, txt: `${BOLD}${fg(c.VL_FG_TEXT)} ${clean(shortDir(s.cwd, s.home, +c.VL_PATH_DEPTH))} ${NORM}` };
+    return { bg: c.VL_BG_DIR, txt: `${BOLD}${fg(c.VL_FG_TEXT)} ${clean(shortDir(s.cwd, c.VL_DISPLAY_HOME || s.home, +c.VL_PATH_DEPTH))} ${NORM}` };
   },
   project(c, s, row) {
     if (!s.git?.root) return row.includes("dir") ? undefined : SEGS.dir(c, s, row);
@@ -248,8 +258,9 @@ const SEGS: Record<string, SegFn> = {
     if (typeof s.ctxPct !== "number" || !Number.isFinite(s.ctxPct)) return;
     const ci = round0(s.ctxPct);
     const t = s.tok ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const cachePart = c.VL_CTX_CACHE_TOKENS === "0" ? "" : ` cr:${fmtTok(t.cacheRead)} cw:${fmtTok(t.cacheWrite)}`;
     return { bg: c.VL_BG_CTX,
-      txt: `${fg(pctFg(ci, c))} ${c.VL_CTX_GLYPH} ${makeBar(ci, c)} ${ci}% ${fg(c.VL_FG_DIM)}↑${fmtTok(t.input)} ↓${fmtTok(t.output)} cr:${fmtTok(t.cacheRead)} cw:${fmtTok(t.cacheWrite)} ` };
+      txt: `${fg(pctFg(ci, c))} ${c.VL_CTX_GLYPH} ${makeBar(ci, c)} ${ci}% ${fg(c.VL_FG_DIM)}↑${fmtTok(t.input)} ↓${fmtTok(t.output)}${cachePart} ` };
   },
   limit5h: (c, s) => limitPill("5h", s.five, c.VL_BG_5H, c, s.now),
   limit7d: (c, s) => limitPill("7d", s.seven, c.VL_BG_7D, c, s.now),

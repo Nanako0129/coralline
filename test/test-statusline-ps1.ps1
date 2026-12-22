@@ -3617,6 +3617,91 @@ fi
         Check ('agy terminal_width ' + $twVal + ' wraps narrow auto layout') (($twPs.Stdout -split "`n" | Where-Object { $_ -ne '' }).Count -ge 2)
         Check-Exact ('agy terminal_width ' + $twVal + ' parity') $twPs $twBash
     }
+    $ctxNoCacheConfig = New-Config 'ctx-no-cache' @('VL_SEGMENTS=ctx', 'VL_CLOCK=off', 'VL_CTX_CACHE_TOKENS=0')
+    $ctxPayloadJson = '{"context_window":{"used_percentage":25,"total_input_tokens":12000,"total_output_tokens":3000,"current_usage":{"cache_read_input_tokens":9000,"cache_creation_input_tokens":1000}}}'
+    $ctxPs = Invoke-Statusline $ctxPayloadJson $ctxNoCacheConfig @{} '' 8000
+    $ctxBash = Invoke-BashStatusline $ctxPayloadJson $ctxNoCacheConfig @{}
+    Check 'VL_CTX_CACHE_TOKENS=0 hides cr:/cw:' (-not (Plain $ctxPs.Stdout).Contains('cr:') -and -not (Plain $ctxPs.Stdout).Contains('cw:'))
+    Check 'VL_CTX_CACHE_TOKENS=0 keeps the gauge and in/out tokens' ((Plain $ctxPs.Stdout).Contains('25% ' + (Glyph 0x2191) + '12.0k ' + (Glyph 0x2193) + '3.0k '))
+    Check-Exact 'VL_CTX_CACHE_TOKENS=0 parity' $ctxPs $ctxBash
+    $dispHomeConfig = New-Config 'display-home' @('VL_SEGMENTS=dir', 'VL_CLOCK=off', 'VL_DISPLAY_HOME=/Users/alice/')
+    foreach ($dhCase in @(
+        [pscustomobject]@{ Cwd='/Users/alice/repo'; Want=' ~/repo ' },
+        [pscustomobject]@{ Cwd='/Users/alice'; Want=' ~ ' },
+        [pscustomobject]@{ Cwd='/Users/alice2/repo'; Want=' /Users/alice2/repo ' }
+    )) {
+        $dhCwd = $dhCase.Cwd
+        $dhJson = '{"cwd":"' + $dhCwd + '","workspace":{"current_dir":"' + $dhCwd + '"}}'
+        $dhPs = Invoke-Statusline $dhJson $dispHomeConfig @{} '' 8000
+        $dhBash = Invoke-BashStatusline $dhJson $dispHomeConfig @{}
+        Check ('VL_DISPLAY_HOME ' + $dhCwd + ' text') ((Plain $dhPs.Stdout).Contains($dhCase.Want))
+        Check-Exact ('VL_DISPLAY_HOME ' + $dhCwd + ' parity') $dhPs $dhBash
+    }
+    $dhExpHome = Forward-Path (Join-Path $TempRoot 'runtime-home')
+    $dhBashHomeRun = Invoke-CapturedProcess $script:BashExe '--noprofile --norc -c "printf %s \"$HOME\""' '' (Runtime-Environment '' @{}) $Repo 5000
+    $dhExpBashHome = $dhBashHomeRun.Stdout.TrimEnd("`r", "`n")
+    foreach ($dhSpec in @(
+        [pscustomobject]@{ Name='HOME var'; Line='VL_DISPLAY_HOME="$HOME/code"'; Sub='/code/repo' },
+        [pscustomobject]@{ Name='tilde'; Line='VL_DISPLAY_HOME=~/code'; Sub='/code/repo' },
+        [pscustomobject]@{ Name='tilde unquoted slash'; Line='VL_DISPLAY_HOME=~/"code"'; Sub='/code/repo' },
+        [pscustomobject]@{ Name='bare tilde'; Line='VL_DISPLAY_HOME=~'; Sub='/repo' }
+    )) {
+        $dhExpConfig = New-Config ('display-home-' + $dhSpec.Name.Replace(' ', '-')) @('VL_SEGMENTS=dir', 'VL_CLOCK=off', $dhSpec.Line)
+        $dhExpPsCwd = $dhExpHome + $dhSpec.Sub
+        $dhExpBashCwd = $dhExpBashHome + $dhSpec.Sub
+        $dhExpPsJson = '{"cwd":"' + $dhExpPsCwd + '","workspace":{"current_dir":"' + $dhExpPsCwd + '"}}'
+        $dhExpBashJson = '{"cwd":"' + $dhExpBashCwd + '","workspace":{"current_dir":"' + $dhExpBashCwd + '"}}'
+        $dhExpPs = Invoke-Statusline $dhExpPsJson $dhExpConfig @{} '' 8000
+        $dhExpBash = Invoke-BashStatusline $dhExpBashJson $dhExpConfig @{}
+        Check ('VL_DISPLAY_HOME ' + $dhSpec.Name + ' expands to tilde') ((Plain $dhExpPs.Stdout).Contains(' ~/repo '))
+        Check-Exact ('VL_DISPLAY_HOME ' + $dhSpec.Name + ' parity') $dhExpPs $dhExpBash
+    }
+    foreach ($dhNoExp in @(
+        [pscustomobject]@{ Name='tilde quoted slash'; Line='VL_DISPLAY_HOME=~"/code"'; Sub='/code/repo'; Lit='~/code/repo' },
+        [pscustomobject]@{ Name='tilde escaped slash'; Line='VL_DISPLAY_HOME=~\/code'; Sub='/code/repo'; Lit='~/code/repo' },
+        [pscustomobject]@{ Name='tilde empty quote'; Line='VL_DISPLAY_HOME=~""'; Sub='/repo'; Lit='~/repo' }
+    )) {
+        $dhNoExpConfig = New-Config ('display-home-' + $dhNoExp.Name.Replace(' ', '-')) @('VL_SEGMENTS=dir', 'VL_CLOCK=off', $dhNoExp.Line)
+        $dhNoExpPsCwd = $dhExpHome + $dhNoExp.Sub
+        $dhNoExpBashCwd = $dhExpBashHome + $dhNoExp.Sub
+        $dhNoExpPsJson = '{"cwd":"' + $dhNoExpPsCwd + '","workspace":{"current_dir":"' + $dhNoExpPsCwd + '"}}'
+        $dhNoExpBashJson = '{"cwd":"' + $dhNoExpBashCwd + '","workspace":{"current_dir":"' + $dhNoExpBashCwd + '"}}'
+        $dhNoExpPs = Invoke-Statusline $dhNoExpPsJson $dhNoExpConfig @{} '' 8000
+        $dhNoExpBash = Invoke-BashStatusline $dhNoExpBashJson $dhNoExpConfig @{}
+        Check ('VL_DISPLAY_HOME ' + $dhNoExp.Name + ' does not expand home in ps1') (-not (Plain $dhNoExpPs.Stdout).Contains(' ~/repo '))
+        Check ('VL_DISPLAY_HOME ' + $dhNoExp.Name + ' does not expand home in bash') (-not (Plain $dhNoExpBash.Stdout).Contains(' ~/repo '))
+        $dhLitJson = '{"cwd":"' + $dhNoExp.Lit + '","workspace":{"current_dir":"' + $dhNoExp.Lit + '"}}'
+        $dhLitPsRun = Invoke-Statusline $dhLitJson $dhNoExpConfig @{} '' 8000
+        $dhLitBashRun = Invoke-BashStatusline $dhLitJson $dhNoExpConfig @{}
+        Check ('VL_DISPLAY_HOME ' + $dhNoExp.Name + ' matches literal prefix') ((Plain $dhLitPsRun.Stdout).Contains(' ~/repo '))
+        Check-Exact ('VL_DISPLAY_HOME ' + $dhNoExp.Name + ' literal parity') $dhLitPsRun $dhLitBashRun
+    }
+    $dhLitConfig = New-Config 'display-home-tilde-user' @('VL_SEGMENTS=model', 'VL_CLOCK=off', 'VL_BG_MODEL=55', "VL_DISPLAY_HOME='~alice'")
+    $dhLitPs = Invoke-Statusline '{"model":{"display_name":"Opus"}}' $dhLitConfig @{} '' 8000
+    Check 'VL_DISPLAY_HOME ~alice keeps rest of config valid' ($dhLitPs.Stdout.Contains('48;5;55m'))
+    # An unquoted ~user or ~+ path is skipped: the default store takes the sample,
+    # nothing lands in the current directory, and the rest of the config applies. The
+    # renderer runs inside $TempRoot, so a stray directory never touches the checkout.
+    $otArgs = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $script:StateScript + '"'
+    foreach ($otSpec in @(
+        [pscustomobject]@{ Name='user'; Prefix='~coralline-nobody' },
+        [pscustomobject]@{ Name='pwd'; Prefix='~+' }
+    )) {
+        $otRoot = Join-Path $TempRoot ('other-tilde-' + $otSpec.Name)
+        [void][IO.Directory]::CreateDirectory($otRoot)
+        $otBurn = Join-Path $otRoot 'default-burn.tsv'
+        $otStray = Join-Path $otRoot $otSpec.Prefix
+        $otEnv = $stateEnvWrite.Clone()
+        $otEnv.CLAUDE_CONFIG_DIR = Forward-Path $otRoot
+        $otEnv.CORALLINE_BURN_FILE = Forward-Path $otBurn
+        $otConfig = New-Config ('other-tilde-' + $otSpec.Name) @(('VL_SEGMENTS=' + (Quote-FromConfigure 'model burn')), 'VL_CLOCK=off', 'VL_BG_MODEL=55',
+            ('BURN_FILE=' + $otSpec.Prefix + '/burn.tsv'), 'VL_FLOAT=1', 'VL_FLOAT_SEGMENTS=model', ('VL_FLOAT_FILE=' + $otSpec.Prefix + '/float.txt'))
+        $otRun = Invoke-CapturedProcess $PowerShellExe $otArgs (Json $statePayload) (Runtime-Environment $otConfig $otEnv) $otRoot 10000
+        Check-Run ('unquoted ' + $otSpec.Prefix + ' path run') $otRun
+        Check ('unquoted ' + $otSpec.Prefix + ' BURN_FILE falls back to the default store') ([IO.File]::Exists($otBurn))
+        Check ('unquoted ' + $otSpec.Prefix + ' path creates nothing in the current directory') (-not [IO.Directory]::Exists($otStray))
+        Check ('unquoted ' + $otSpec.Prefix + ' path keeps the rest of the config') ($otRun.Stdout.Contains('48;5;55m'))
+    }
     foreach ($costCase in @(
         [pscustomobject]@{ Name='total_usd number'; Cost='{"total_usd":0.4217,"subagent_usd":0.1,"estimated":true}'; Want='$0.42' },
         [pscustomobject]@{ Name='total_usd string'; Cost='{"total_usd":"0.5"}'; Want='$0.50' },
