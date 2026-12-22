@@ -1570,6 +1570,7 @@ offer_subagent_rows() {  # opt-in toggle; default answer = current state (no cha
     return 0
   fi
   case "$_SUB_STATE" in (ours|untyped) cur=y ;; esac
+  printf 'Note: Claude Code marks subagentStatusLine as deprecated and shows a warning while it is set. The rows still work for now. Answer n for no rows and no warning.\n'
   if yes_no "Render subagent panel rows in your coralline theme (Claude Code >= 2.1.205)" "$cur"; then
     [ "$cur" = "y" ] || enable_subagent_statusline || return 0
     verify_subagent_render

@@ -185,6 +185,8 @@ bash ~/.claude/coralline/configure.sh --subagent-rows=on
 bash ~/.claude/coralline/configure.sh --subagent-rows=off
 ```
 
+Claude Code has deprecated `subagentStatusLine`, the setting these rows depend on, and says it will stop working in a future release. The rows still work: in tests of the macOS builds they were drawn on every version tried from 2.1.326 to 2.1.354, with a deprecation warning on screen, while 2.1.323 to 2.1.325 ignored the setting and showed the default rows. To get rid of the warning, turn the rows off with `--subagent-rows=off` (`-SubagentRows off` with the native installer).
+
 Bash install-only and ordinary updates do not add or remove `subagentStatusLine`; only the wizard choice or explicit commands above change it, and they leave another tool's entry alone. A Bash update also leaves a `statusLine` that already runs this install exactly as you have it (`refreshInterval`, `padding`, a wrapped command); `install.ps1` still rewrites it on every run. When the wizard overwrites `coralline.conf`, the previous file stays beside it as `coralline.conf.bak.<timestamp>`. The native installer defaults to `-SubagentRows preserve`, and changes the setting only with explicit `on` or `off`.
 
 | `VL_SUB_SEGMENTS` value | Shows |

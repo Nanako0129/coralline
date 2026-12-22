@@ -289,7 +289,10 @@ Ask concise questions. If the user says "you decide", choose the defaults.
    `-SubagentRows on` or `-SubagentRows off`; `preserve` remains the ordinary default.
    Explain that model comes from Claude Code's per-task payload, missing
    fields degrade their own segments (`tokenCount` still shows without a context window),
-   and redraws are panel-event-driven rather than a one-second poll. Claude Code v2.1.211
+   and redraws are panel-event-driven rather than a one-second poll. Before the user
+   decides, tell them that Claude Code has deprecated `subagentStatusLine`: the rows still
+   work, but Claude Code shows a warning while the setting is present and says it will stop
+   working in a future release. Turning the rows off removes the warning. Claude Code v2.1.211
    omits the native `agentType` role from this payload, so coralline recovers it from the
    local task metadata sidecar with Bash builtins and displays it beside the task label;
    explicit `name` values are retained too, and a missing sidecar still shows the payload
