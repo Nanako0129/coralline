@@ -3714,6 +3714,8 @@ fi
         [pscustomobject]@{ Name='normal short'; Mode='"NORMAL"'; Config=$vimShortConfig; Want=' N ' },
         [pscustomobject]@{ Name='insert short'; Mode='"insert"'; Config=$vimShortConfig; Want=' I ' },
         [pscustomobject]@{ Name='visual line short'; Mode='"VISUAL LINE"'; Config=$vimShortConfig; Want=' V ' },
+        [pscustomobject]@{ Name='normal full'; Mode='"NORMAL"'; Config=$vimFullConfig; Want=' NORMAL ' },
+        [pscustomobject]@{ Name='insert full'; Mode='"INSERT"'; Config=$vimFullConfig; Want=' INSERT ' },
         [pscustomobject]@{ Name='visual block full'; Mode='"VISUAL BLOCK"'; Config=$vimFullConfig; Want=' VISUAL ' },
         [pscustomobject]@{ Name='upper FULL falls back to short'; Mode='"NORMAL"'; Config=$vimUpperFullConfig; Want=' N ' },
         [pscustomobject]@{ Name='full with an escaped newline falls back to short'; Mode='"NORMAL"'; Config=$vimEscapedConfig; Want=' N ' },
