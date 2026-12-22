@@ -21,9 +21,9 @@ eval "$(sed -n '/^git_bin() {/,/^}/p' "$SCRIPT")"
 TMP=$(mktemp -d) && [ -n "$TMP" ] && [ -d "$TMP" ] || { echo "FAIL  no temporary directory"; exit 1; }
 TMP=$(cd "$TMP" && pwd -P) || exit 1        # git_common declines symlinked paths (/var on macOS)
 trap 'rm -rf "$TMP"' EXIT
+unset ${!GIT_@}                             # e.g. a GIT_INDEX_FILE of the caller
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_CEILING_DIRECTORIES GIT_OBJECT_DIRECTORY
 
 fail=0
 check() {  # $1=expected  $2=label  $3=actual
