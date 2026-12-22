@@ -335,7 +335,8 @@ printf '{"subagentStatusLine":{},"keep":1}\n' > "$SETTINGS_FILE"
 printf '\n' | offer_subagent_rows >/dev/null 2>&1
 jq -e '. == {"keep":1}' "$SETTINGS_FILE" >/dev/null 2>&1 && ok "the default n removes a broken entry" || bad "the default n removes a broken entry"
 printf '{"keep":1}\n' > "$SETTINGS_FILE"
+cp "$SETTINGS_FILE" "$TMPD/no-entry.json"
 printf 'n\n' | offer_subagent_rows >/dev/null 2>&1
-[ "$(cat "$SETTINGS_FILE")" = '{"keep":1}' ] && ok "answering n with no entry leaves settings alone" || bad "answering n with no entry leaves settings alone"
+cmp -s "$SETTINGS_FILE" "$TMPD/no-entry.json" && ok "answering n with no entry leaves settings alone" || bad "answering n with no entry leaves settings alone"
 
 exit "$fail"
