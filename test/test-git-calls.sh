@@ -18,11 +18,12 @@ eval "$(sed -n '/^git_parse() {/,/^}/p' "$SCRIPT")"
 eval "$(sed -n '/^git_common() {/,/^}/p' "$SCRIPT")"
 eval "$(sed -n '/^git_bin() {/,/^}/p' "$SCRIPT")"
 
-TMP=$(cd "$(mktemp -d)" && pwd -P)          # git_common declines symlinked paths (/var on macOS)
+TMP=$(mktemp -d) && [ -n "$TMP" ] && [ -d "$TMP" ] || { echo "FAIL  no temporary directory"; exit 1; }
+TMP=$(cd "$TMP" && pwd -P) || exit 1        # git_common declines symlinked paths (/var on macOS)
 trap 'rm -rf "$TMP"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_CEILING_DIRECTORIES
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_CEILING_DIRECTORIES GIT_OBJECT_DIRECTORY
 
 fail=0
 check() {  # $1=expected  $2=label  $3=actual
@@ -156,9 +157,19 @@ check "$A" "cache hit: same row" "$B"
 
 # an environment that redirects git is left to git
 _GC=x; GIT_DIR="$R/.git" git_common "$R"; check "1:" "GIT_DIR set: declined" "$?:$_GC"
+_GC=x; GIT_OBJECT_DIRECTORY="$R/.git/objects" git_common "$R"; check "1:" "GIT_OBJECT_DIRECTORY set: declined" "$?:$_GC"
 for d in relative "$R/../wt" "$R/./sub" "$TMP//none" 'C:/x'; do
   _GC=x; git_common "$d"; check "1:" "declined: ${d#"$TMP"}" "$?:$_GC"
 done
+# a linked worktree whose .git file spells its path in an unusual way
+_GC=x; git_common "$W"; check "0:$R/.git" "linked worktree: accepted" "$?:$_GC"
+WG=$(cat "$W/.git"); WG="${WG#gitdir: }"
+printf 'gitdir: %s/../worktrees/%s\n' "${WG%/*}" "${WG##*/}" >| "$W/.git"
+_GC=x; git_common "$W"; check "1:" "gitdir through ..: declined" "$?:$_GC"
+place "gitdir through .." "$W" 3
+ln -s "$WG" "$TMP/gitdirlink"; printf 'gitdir: %s\n' "$TMP/gitdirlink" >| "$W/.git"
+_GC=x; git_common "$W"; check "1:" "gitdir through a symlink: declined" "$?:$_GC"
+printf 'gitdir: %s\n' "$WG" >| "$W/.git"
 git init -q --bare "$TMP/bare.git"
 _GC=x; git_common "$TMP/bare.git/refs"; check "1:" "bare repository: declined" "$?:$_GC"
 mkdir -p "$R/sub/empty/.git"
@@ -174,6 +185,8 @@ mkdir -p "$TMP/dev/usr/bin"; cp "$TMP/shim/git" "$TMP/dev/usr/bin/git"
 if [ -x /usr/bin/git ]; then
   check "$TMP/dev/usr/bin/git" "DEVELOPER_DIR is followed" "$(DEVELOPER_DIR="$TMP/dev" bin_for darwin27 /usr/bin:/bin)"
   check git "DEVELOPER_DIR without a git keeps the shim"   "$(DEVELOPER_DIR="$TMP/none" bin_for darwin27 /usr/bin:/bin)"
+  check git "an empty PATH entry is the current directory" "$(cd "$TMP/shim" && DEVELOPER_DIR="$TMP/dev" bin_for darwin27 :/usr/bin:/bin)"
+  check "$TMP/dev/usr/bin/git" "a PATH entry is not a pattern" "$(DEVELOPER_DIR="$TMP/dev" bin_for darwin27 "$TMP/sh*:/usr/bin:/bin")"
   check git "TOOLCHAINS keeps the shim" "$(TOOLCHAINS=x DEVELOPER_DIR="$TMP/dev" bin_for darwin27 /usr/bin:/bin)"
 fi
 case "$OSTYPE" in (darwin*)

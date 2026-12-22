@@ -1562,11 +1562,14 @@ _GIT=git _GC=""
 # Resolved on every render, so `xcode-select -s` takes effect at once; anything
 # unexpected keeps the shim.
 git_bin() {  # -> _GIT
-  local IFS=: d
+  local d rest="$PATH:"
   _GIT=git
   case "${OSTYPE:-}" in (darwin*) ;; (*) return 0 ;; esac
   [ -z "${TOOLCHAINS:-}" ] || return 0
-  for d in $PATH; do [ -f "$d/git" ] && [ -x "$d/git" ] && break; done
+  while [ -n "$rest" ]; do                   # as bash looks it up: an empty entry is .
+    d="${rest%%:*}"; rest="${rest#*:}"
+    [ -f "${d:-.}/git" ] && [ -x "${d:-.}/git" ] && break
+  done
   [ "$d" = /usr/bin ] || return 0
   if   [ -n "${DEVELOPER_DIR:-}" ];      then d="$DEVELOPER_DIR"
   elif [ -L /var/select/developer_dir ]; then d=/var/select/developer_dir  # seen on macOS 27
@@ -1584,7 +1587,7 @@ git_bin() {  # -> _GIT
 git_common() {  # $1=absolute dir -> _GC
   local d="${1%/}" p l gc=""
   _GC=""
-  [ -z "${GIT_DIR:-}${GIT_COMMON_DIR:-}${GIT_WORK_TREE:-}${GIT_CEILING_DIRECTORIES:-}" ] || return 1
+  [ -z "${GIT_DIR:-}${GIT_COMMON_DIR:-}${GIT_WORK_TREE:-}${GIT_CEILING_DIRECTORIES:-}${GIT_OBJECT_DIRECTORY:-}" ] || return 1
   case "$d/" in (*//*|*/./*|*/../*) return 1 ;; (/*) ;; (*) return 1 ;; esac
   while [ -n "$d" ]; do
     [ ! -L "$d" ] || return 1                 # git names the physical path
@@ -1596,6 +1599,9 @@ git_common() {  # $1=absolute dir -> _GC
     elif [ -f "$p" ]; then
       { IFS= read -r l < "$p"; } 2>/dev/null || return 1
       case "$l" in ("gitdir: /"*) p="${l#gitdir: }" ;; (*) return 1 ;; esac
+      # ../.. below is taken from the text, so the path must be a plain one there.
+      case "$p/" in (*//*|*/./*|*/../*) return 1 ;; esac
+      [ ! -L "$p" ] && [ ! -L "${p%/*}" ] || return 1
       [ -f "$p/commondir" ] || return 1
       { IFS= read -r l < "$p/commondir"; } 2>/dev/null || return 1
       [ "$l" = ../.. ] || return 1
