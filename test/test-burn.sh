@@ -217,9 +217,10 @@ eq 'stuck store read-only parses the newest 4096 rows' "$_B5_RAW" 'warming 0 0 1
 if cmp -s "$BURN_FILE" "$CASE/before"; then ok 'stuck store read-only leaves the file untouched'; else bad 'stuck store read-only leaves the file untouched' changed; fi
 _CUR_BURN_VALID=0; burn_eta_5h 1
 eq 'stuck store mutable read keeps its estimate' "$_B5_RAW" 'warming 0 0 10000 11700'
-# One flat run: the newest row from before the window, and the last 10 seconds.
-eq 'stuck store heals to the rows that matter' "$(wc -l < "$BURN_FILE" | tr -d ' ')" 11
-IFS=$'\t' read -r _FIRST _ _ < "$BURN_FILE"; eq 'stuck store keeps the newest old row' "$_FIRST" 1003539
+# One flat run: its first row, the newest one from before the window, and the last
+# 10 seconds.
+eq 'stuck store heals to the rows that matter' "$(cut -f1 "$BURN_FILE" | tr '\n' ' ')" \
+  '1000104 1003539 1004190 1004191 1004192 1004193 1004194 1004195 1004196 1004197 1004198 1004199 '
 eq 'stuck store heal keeps the last row' "$(tail -n 1 "$BURN_FILE")" $'1004199\t10.000\t1015900'
 _CUR_BURN_VALID=0; burn_eta_5h 1
 eq 'healed store reads back to the same estimate' "$_B5_RAW" 'warming 0 0 10000 11700'
@@ -784,6 +785,23 @@ replay() {  # $1=label, then history arguments
 SMALL=250; replay 'one session' 11 1 0 1800
 SMALL=250; replay 'three sessions, two accounts' 12 3 0 1800
 SMALL=900; replay 'three sessions, two lagging' 13 3 1 1800
+# A longer lookback finds its rises in a store that a shorter one compacted.
+_CUR_BURN_VALID=0
+{ printf '1000800\t5\t1015900\n1000900\t6\t1015900\n1001000\t7\t1015900\n1001200\t8\t1015900\n'
+  LC_ALL=C awk 'BEGIN { for (i = 1001300; i < 1001500; i++) printf "%d\t8\t1015900\n", i }'; } > "$BURN_FILE"
+NOW=1002001; CORALLINE_BURN_WINDOW=1200; burn_eta_5h 0; WANT=$_B5_RAW
+case "$WANT" in (active*) ok 'fixture is active for the longer lookback' ;; (*) bad 'fixture is active for the longer lookback' "$WANT" ;; esac
+NOW=1002000; CORALLINE_BURN_WINDOW=600; burn_eta_5h 1
+eq 'the shorter lookback compacted the store' "$(cut -f1 "$BURN_FILE" | tr '\n' ' ')" '1000800 1000900 1001000 1001200 1001339 1001499 '
+NOW=1002001; CORALLINE_BURN_WINDOW=1200; burn_eta_5h 0; eq 'the longer lookback keeps its estimate' "$_B5_RAW" "$WANT"
+CORALLINE_BURN_WINDOW=600
+# Past 128 old changes only one rising pair and the newest old row stay.
+LC_ALL=C awk 'BEGIN { for (i = 0; i < 400; i++) printf "%d\t%d\t1015900\n", 1000000 + i, 10 + i % 2 }' > "$BURN_FILE"
+NOW=1002000; burn_eta_5h 1; eq 'many old changes shrink to one rise' "$(cut -f1 "$BURN_FILE" | tr '\n' ' ')" '1000398 1000399 '
+eq 'and still read idle' "$_B5_STATE" idle
+burn_eta_5h 1; eq 'idle after the rewrite too' "$_B5_STATE" idle
+printf '1000000\t7\t99999999\n' > "$BURN_FILE"; NOW=1000000; burn_eta_5h 1
+eq 'a store of unusable rows heals to empty' "$(wc -c < "$BURN_FILE" | tr -d ' ')" 0
 # Redundant rows collect to a batch before a render pays the rewrite.
 flat() { LC_ALL=C awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "%d\t7\t1015900\n", 1000000 + i }' > "$BURN_FILE"; }
 _CUR_BURN_VALID=0; NOW=1000300

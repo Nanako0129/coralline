@@ -1219,13 +1219,14 @@ burn_eta_5h() {  # → _B5_* from canonical TSV; $1=allow trim/heal mutation
       # Mark the rows the estimate below cannot depend on, now or after later
       # appends. It reads only the newest value of a reset and the moments its
       # whole percent rises, so per reset, in time order:
-      #   - inside the window, a row repeating the whole percent of the row before
-      #     it is redundant. The last 10 s stay: a render may still append a row
-      #     that sorts in there (8 s outlives any render, see the tick sweep).
-      #   - older rows can only answer "was there ever a rise", so the newest one
-      #     and one rising pair are enough. Idle sessions repeat an outdated
-      #     reading between the current ones, which leaves no equal runs; this
-      #     rule is what bounds a store shared by such sessions.
+      #   - a row repeating the whole percent of the row before it is redundant.
+      #     The last 10 s stay: a render may still append a row that sorts in there
+      #     (8 s outlives any render, see the tick sweep).
+      #   - rows from before the window can only answer "was there ever a rise", so
+      #     the newest one and one rising pair are enough. This applies only past
+      #     128 changes there, so a session with a longer CORALLINE_BURN_WINDOW
+      #     normally still finds its history. Idle sessions that repeat an outdated
+      #     reading between the current ones do pass it, and this bounds their store.
       # A reset that has passed is never estimated again unless it is the newest
       # one stored, so its rows go too.
       # Only the rewrite skips marked rows; this render still estimates from all
@@ -1239,7 +1240,7 @@ burn_eta_5h() {  # → _B5_* from canonical TSV; $1=allow trim/heal mutation
           at = ++cnt[rs[i]]; seen[rs[i] SUBSEP at] = sm[i]
         }
         for (k = 1; k <= nr; k++) {
-          r = resets[k]; c = cnt[r]; old = 0; rise = 0
+          r = resets[k]; c = cnt[r]; old = 0; rise = 0; turns = 0
           for (j = 1; j <= c; j++) ts[j] = seen[r SUBSEP j]
           if (r < now - 60 && r < top) {
             for (j = 1; j <= c; j++) { drop[pos[r SUBSEP ts[j]]] = 1; nd++ }
@@ -1248,12 +1249,15 @@ burn_eta_5h() {  # → _B5_* from canonical TSV; $1=allow trim/heal mutation
           qsort(ts, 1, c)
           for (j = 1; j <= c; j++) {
             id[j] = pos[r SUBSEP ts[j]]; ip[j] = int(pc[id[j]] / 1000)
-            if (ts[j] < oldest) { old = j; if (j > 1 && ip[j] > ip[j-1]) rise = j }
+            if (ts[j] < oldest) {
+              old = j
+              if (j > 1 && ip[j] != ip[j-1]) { turns++; if (ip[j] > ip[j-1]) rise = j }
+            }
           }
           for (j = 1; j < c; j++) {
-            if (j < old) { if (rise && (j == rise || j == rise - 1)) continue }
-            else if (j == old || j == 1 || ts[j] >= settled) continue
-            else if (ip[j] != ip[j-1]) continue
+            if (j == old) continue
+            if (j < old && turns > 128) { if (rise && (j == rise || j == rise - 1)) continue }
+            else if (j == 1 || ts[j] >= settled || ip[j] != ip[j-1]) continue
             drop[id[j]] = 1; nd++
           }
         }
@@ -1262,6 +1266,7 @@ burn_eta_5h() {  # → _B5_* from canonical TSV; $1=allow trim/heal mutation
       if (mutate && (nd >= 128 || physical > trim + slack || heal)) {
         kept = 0
         for (lo = n; lo > 1; lo--) if (!(lo in drop) && ++kept >= trim) break
+        if (lo < 1) lo = 1                     # every row was unusable: write none
         printf "%s", "" > tmp
         for (i = lo; i <= n; i++) if (!(i in drop)) printf "%.0f\t%s\t%.0f\n", sm[i], canon(pc[i]), rs[i] >> tmp
         close(tmp)
