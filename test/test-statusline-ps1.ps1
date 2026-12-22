@@ -3726,8 +3726,15 @@ fi
         $vJson = '{"model":{"display_name":"Opus"},"vim":{"mode":' + $vc.Mode + '}}'
         $vPs = Invoke-Statusline $vJson $vc.Config @{} '' 8000
         $vBash = Invoke-BashStatusline $vJson $vc.Config @{}
+        Check-Run ('PowerShell vim ' + $vc.Name) $vPs
+        Check-Run ('Bash vim ' + $vc.Name) $vBash
         if ($vc.Want) { Check ('vim ' + $vc.Name) ((Plain $vPs.Stdout).Contains($vc.Want)) }
-        else { Check-Exact ('vim ' + $vc.Name) $vPs (Invoke-Statusline $vJson $vimAbsentConfig @{} '' 8000) }
+        else {
+            $vAbsent = Invoke-Statusline $vJson $vimAbsentConfig @{} '' 8000
+            Check-Run ('PowerShell without vim, ' + $vc.Name) $vAbsent
+            Check ('vim ' + $vc.Name + ' still draws the model') ((Plain $vPs.Stdout).Contains('Opus'))
+            Check-Exact ('vim ' + $vc.Name) $vPs $vAbsent
+        }
         Check-Exact ('vim ' + $vc.Name + ' parity') $vPs $vBash
     }
     foreach ($costCase in @(
