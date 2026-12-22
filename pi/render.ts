@@ -27,8 +27,8 @@ export interface State {
   seven?: Window;
   cacheHit?: number;           // session prompt-cache hit ratio, 0..100
   cacheExp?: number;           // epoch seconds the cache expires; undefined = lifetime unknown
-  toks?: number;               // output tokens per second of the last response (decode)
-  toksFloor?: boolean;         // toks includes prefill/hidden reasoning time: a lower bound (≥)
+  toks?: number;               // decode rate, tok/s, of the last response that could be timed
+  toksFloor?: boolean;         // no measured rate held: toks is a whole-request lower bound (≥)
   ttft?: number;               // ms from the request leaving to its first streamed token
   balance?: number;            // API credit left in USD (pi quota adapters that report one)
   subagents?: number;          // subagents running now (pi-subagents' fleet)
@@ -185,27 +185,41 @@ export interface Stream {
 // route sent 993 tokens within 1362 ms after a 10058 ms wait (729 tok/s), and its own
 // /v1/generation stats saw the same late first token, so nothing downstream can time the
 // decode. ponytail: a ratio, not a measurement; a long prefill before a short reply also
-// trips it and shows the floor. Raise it if honest streams read as floors.
+// trips it and keeps the previous rate. Raise it if honest streams stop updating the rate.
 const FLUSH_RATIO = 4;
 
-// Decode rate of one response, in tok/s, or undefined when it cannot be timed (no stream,
-// or a single delta). Normally all output over the first delta to the end. Tool-call
-// arguments can be buffered and land in one burst (BazaarLink: 95 tokens within 1 ms, after
-// a 299 ms pause in which they were generated): after streamed text or thinking that pause
-// sits inside the window, but a response the burst opens has no window, so it takes the
-// floor, as does a flushed response (FLUSH_RATIO). Under hidden reasoning the first
-// delta comes after the reasoning: subtract a reported count, and trust a 0 only from a
-// model known to report counts (see Stream.reasoning). The floor is the whole request
-// from respStart, drawn with ≥.
-export function decodeRate(s: Stream): { toks: number; floor: boolean } | undefined {
+// Decode rate of one response, in tok/s, or undefined when it cannot be timed: all output
+// over the first delta to the end. Tool-call arguments can be buffered and land in one
+// burst (BazaarLink: 95 tokens within 1 ms, after a 299 ms pause in which they were
+// generated): after streamed text or thinking that pause sits inside the window, but a
+// response the burst opens has no window, nor has a flushed response (FLUSH_RATIO). Under
+// hidden reasoning the first delta comes after the reasoning: subtract a reported count,
+// and trust a 0 only from a model known to report counts (see Stream.reasoning).
+export function decodeRate(s: Stream): number | undefined {
   const out = s.out, r = s.reasoning, w = s.end - s.firstDelta;
-  if (!s.firstDelta || typeof out !== "number" || !(out > 0) || s.deltas < 2) return;
-  const flushed = s.respStart > 0 && s.firstDelta - s.respStart > FLUSH_RATIO * w;
-  if (w >= 2 && !s.toolOpened && !flushed) {
-    if (!s.hidden || (r === 0 && s.countsReasoning)) return { toks: (out * 1000) / w, floor: false };
-    if (typeof r === "number" && r > 0 && r < out) return { toks: ((out - r) * 1000) / w, floor: false };
-  }
-  if (s.respStart && s.end - s.respStart >= 2) return { toks: (out * 1000) / (s.end - s.respStart), floor: true };
+  if (!s.firstDelta || typeof out !== "number" || !(out > 0) || s.deltas < 2 || w < 2 || s.toolOpened) return;
+  if (s.respStart > 0 && s.firstDelta - s.respStart > FLUSH_RATIO * w) return;
+  if (!s.hidden || (r === 0 && s.countsReasoning)) return (out * 1000) / w;
+  if (typeof r === "number" && r > 0 && r < out) return ((out - r) * 1000) / w;
+}
+
+export interface Toks { toks: number; floor: boolean }
+
+// The rate to show after a response closes. A timed response shows its own rate. One that
+// streamed output it cannot time keeps a measured rate; with none yet it shows the
+// whole-request floor (output over respStart to end, drawn with ≥). That floor is output
+// over a near-fixed 2-15 s wait, so it tracks the reply's length: short replies after long
+// tools read far below the decode rate (measured 2026-12-19: ≥13 to ≥35 between 280 tok/s
+// readings), which is why it never replaces a measurement. A response that produced
+// nothing to time (it failed before streaming, or was aborted before reporting usage)
+// clears the rate.
+export function nextToks(prev: Toks | undefined, s: Stream): Toks | undefined {
+  const m = decodeRate(s);
+  if (m !== undefined) return { toks: m, floor: false };
+  if (!s.firstDelta || typeof s.out !== "number" || !(s.out > 0)) return;
+  if (prev && !prev.floor) return prev;
+  if (s.respStart > 0 && s.end - s.respStart >= 2) return { toks: (s.out * 1000) / (s.end - s.respStart), floor: true };
+  return prev;
 }
 
 const SEGS: Record<string, SegFn> = {

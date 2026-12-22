@@ -15,7 +15,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { loadConf, resolveConf, type Conf } from "./config.ts";
 import { createQuota } from "./quota.ts";
-import { decodeRate, parseGitStatus, render, renderSubRows, words, type State, type SubTask } from "./render.ts";
+import { nextToks, parseGitStatus, render, renderSubRows, words, type State, type SubTask, type Toks } from "./render.ts";
 
 // Walk up from dir for the first non-empty pin file (statusline.sh runtime_node/_python).
 function pinFile(dir: string, names: string[]): string | undefined {
@@ -62,13 +62,12 @@ export default function coralline(pi: ExtensionAPI) {
   let warmCtx: ExtensionContext | undefined;
   let warmSince = 0;
   let firstDelta = 0;
-  let toks: number | undefined;
+  let toks: Toks | undefined;
   let reqStart = 0;
   let respStart = 0;          // the request that produced the response in flight
   let sawThinking = false;    // its reasoning streamed as thinking deltas
   let toolOpened = false;     // its first delta was a tool call's
   let deltas = 0;             // its streamed *_delta events
-  let toksFloor = false;      // toks is a lower bound (prefill-inclusive), drawn with ≥
   let ttft: number | undefined;
   let provider: string | undefined;
   const quotaOn = () => conf.VL_PI_QUOTA === "1";
@@ -283,8 +282,8 @@ export default function coralline(pi: ExtensionAPI) {
     // unknown for models that declare none.
     const life = ctx.model?.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
     st.cacheExp = typeof life === "number" && cacheTouched ? cacheTouched / 1000 + life : undefined;
-    st.toks = toks;
-    st.toksFloor = toksFloor;
+    st.toks = toks?.toks;
+    st.toksFloor = toks?.floor;
     st.ttft = ttft;
     const segs = listed();
     st.node = segs.includes("node") ? pinFile(ctx.cwd, [".nvmrc", ".node-version"])?.replace(/^v/, "") : undefined;
@@ -342,6 +341,7 @@ export default function coralline(pi: ExtensionAPI) {
     conf = await loadConf();
     subCtx = ctx;
     subTasks = []; st.subagents = undefined; childCost = undefined;
+    toks = ttft = undefined;   // a kept rate belongs to the session (and model) that measured it
     readFleet();
     readCost();
     if (ticker) clearInterval(ticker);
@@ -350,7 +350,7 @@ export default function coralline(pi: ExtensionAPI) {
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
   });
-  on("model_select", (ctx) => { refresh(ctx); quota.refresh(ctx, conf.VL_PI_QUOTA === "1"); });
+  on("model_select", (ctx) => { toks = undefined; refresh(ctx); quota.refresh(ctx, conf.VL_PI_QUOTA === "1"); });
   on("thinking_level_select", refresh);
   on("turn_end", refresh);
   on("session_compact", refresh);
@@ -366,7 +366,7 @@ export default function coralline(pi: ExtensionAPI) {
     void refreshGit(ctx.cwd);
     quota.refresh(ctx, conf.VL_PI_QUOTA === "1");
   });
-  // Decode rate: see decodeRate. Streaming handlers stay O(1): they only stamp times.
+  // Decode rate: see decodeRate and nextToks. Streaming handlers stay O(1): they only stamp times.
   // TTFT: the provider request leaving (each retry restarts it) to the first delta.
   on("before_provider_request", () => { reqStart = Date.now(); });
   on("message_start", () => { firstDelta = deltas = 0; sawThinking = toolOpened = false; });
@@ -391,13 +391,12 @@ export default function coralline(pi: ExtensionAPI) {
     const hidden = !sawThinking && !!ctx.model?.reasoning && pi.getThinkingLevel() !== "off";
     const mkey = `${(e.message as any).provider}/${(e.message as any).model}`;
     if (usage?.reasoning > 0) countsReasoning.add(mkey);
-    const r = decodeRate({ out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
-      hidden, toolOpened, deltas, firstDelta, respStart, end });
-    // A response with no output to time (it failed before streaming, or was aborted before
-    // reporting usage) clears the rate rather than leaving the previous response's as the
-    // latest; a positive output too short to time (one delta) keeps it.
-    if (r) { toks = r.toks; toksFloor = r.floor; }
-    else if (!firstDelta || !(usage?.output > 0)) { toks = undefined; toksFloor = false; }
+    // A response that finishes after a model switch belongs to the model before it: it must
+    // not refill the rate model_select cleared (same key the cache countdown matches on).
+    if (mkey === `${ctx.model?.provider}/${ctx.model?.id}`) {
+      toks = nextToks(toks, { out: usage?.output, reasoning: usage?.reasoning, countsReasoning: countsReasoning.has(mkey),
+        hidden, toolOpened, deltas, firstDelta, respStart, end });
+    }
     if (!firstDelta) ttft = undefined;   // nothing streamed: no first token to time either
     firstDelta = 0;
     if (prompted(usage)) liveTouch.set(mkey, end);
